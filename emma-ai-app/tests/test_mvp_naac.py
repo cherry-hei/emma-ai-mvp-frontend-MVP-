@@ -48,7 +48,7 @@ NAAC_SEQUENCE_CONFIG = {
          "reason": "A7 cannot follow an A230 shift carrying E duty."},
     ],
     "no_consecutive": [
-        {"task_pairs": [["e", "廚"]],
+        {"task_pairs": [["e", "廚"]], "task_shift_patterns": {"e": ["A230*"]},
          "reason": "Kitchen duty and the A230 E-position cannot fall on consecutive days."},
     ],
 }
@@ -464,6 +464,13 @@ def test_kitchen_duty_with_a_day_between_is_allowed():
     shifts, assignments = _roster((0, "A130"), (2, "A230"))
     tasks = ({"shift_assignment_id": "assign-0", "task_label": "廚"},
              {"shift_assignment_id": "assign-1", "task_label": "e"})
+    assert evaluate_sequence_rules(_naac_snapshot(shifts, assignments, tasks=tasks)) == []
+
+
+def test_kitchen_rule_does_not_treat_morning_e_as_a230_e():
+    shifts, assignments = _roster((0, "A7"), (1, "A130"))
+    tasks = ({"shift_assignment_id": "assign-0", "task_label": "e"},
+             {"shift_assignment_id": "assign-1", "task_label": "廚"})
     assert evaluate_sequence_rules(_naac_snapshot(shifts, assignments, tasks=tasks)) == []
 
 

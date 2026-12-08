@@ -61,7 +61,7 @@ def test_bedrock_plan_uses_only_target_scoped_policies_and_keeps_release_gated()
     resources = plan["runtime_policy"]["Statement"][0]["Resource"]
     assert "arn:aws:bedrock:*::foundation-model/moonshotai.kimi-k3" in resources
     assert not any(value.endswith("/*") for value in resources)
-    assert plan["local_migrations"][-1]["file"].startswith("20261030000025")
+    assert plan["local_migrations"][-1]["file"].startswith("20261208000026")
 
 
 def test_aws_inspection_refuses_a_different_account_before_reading_other_services():

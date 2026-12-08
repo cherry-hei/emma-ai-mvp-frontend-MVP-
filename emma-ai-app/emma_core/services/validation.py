@@ -762,8 +762,6 @@ def evaluate_sequence_rules(snapshot: RosterSnapshot) -> list[dict]:
     task_codes = {row["id"]: str(row.get("task_code") or "").upper()
                   for row in snapshot.task_definitions}
     tasks_by_shift: dict[tuple[str, str], set[str]] = defaultdict(set)
-    tasks_by_day: dict[str, dict[Date, set[str]]] = defaultdict(
-        lambda: defaultdict(set))
     for task in snapshot.task_assignments:
         assigned = assignment_shift.get(task.get("shift_assignment_id"))
         if not assigned:
@@ -773,7 +771,6 @@ def evaluate_sequence_rules(snapshot: RosterSnapshot) -> list[dict]:
             task.get("task_label") or "").strip().upper()
         if code:
             tasks_by_shift[(staff_id, shift_id)].add(code)
-            tasks_by_day[staff_id][day].add(code)
 
     for staff_id, by_day in shift_by_staff_day.items():
         codes_by_day = {
@@ -830,8 +827,19 @@ def evaluate_sequence_rules(snapshot: RosterSnapshot) -> list[dict]:
             for rule in no_consecutive:
                 task_pairs = rule.get("task_pairs") or ()
                 if task_pairs:
-                    today_tasks = tasks_by_day[staff_id][day]
-                    next_tasks = tasks_by_day[staff_id][day + timedelta(days=1)]
+                    scopes = {str(key).upper(): value for key, value in
+                              (rule.get("task_shift_patterns") or {}).items()}
+
+                    def day_tasks(on_day):
+                        return {
+                            task for shift in by_day.get(on_day, ())
+                            for task in tasks_by_shift[(staff_id, shift["id"])]
+                            if task not in scopes or _matches_any(
+                                {str(shift.get("shift_type") or "").upper()}, scopes[task])
+                        }
+
+                    today_tasks = day_tasks(day)
+                    next_tasks = day_tasks(day + timedelta(days=1))
                     clash = any(
                         (str(a).upper() in today_tasks and str(b).upper() in next_tasks)
                         or (str(b).upper() in today_tasks and str(a).upper() in next_tasks)

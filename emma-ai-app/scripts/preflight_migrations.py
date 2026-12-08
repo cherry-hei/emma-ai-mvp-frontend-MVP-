@@ -24,6 +24,29 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 # when it would succeed but do something worth seeing first.
 CHECKS: list[tuple[str, str, str, str]] = [
     (
+        "NAAC rule version conflicts before migration 26", "26", "block",
+        """
+        select r.rule_code, r.config_version
+        from rule_definitions r join facilities f on f.id = r.facility_id
+        where f.code = 'NAAC' and r.active
+          and r.rule_code in ('shift_sequence', 'night_chain')
+          and exists (
+              select 1 from rule_definitions next
+              where next.facility_id = r.facility_id and next.rule_code = r.rule_code
+                and next.config_version = r.config_version + 1
+          )
+        """,
+    ),
+    (
+        "NAAC inactive-only rules cannot be seeded by migration 26", "26", "block",
+        """
+        select r.rule_code from rule_definitions r
+        join facilities f on f.id = r.facility_id
+        where f.code = 'NAAC' and r.rule_code in ('shift_sequence', 'night_chain')
+        group by r.facility_id, r.rule_code having not bool_or(r.active)
+        """,
+    ),
+    (
         "rule_definitions (facility, rule_code, version)", "10", "block",
         """
         select facility_id::text, rule_code, config_version, count(*) as rows
