@@ -137,6 +137,12 @@ def get_shift_defs(client, facility_id: str) -> list[ShiftDef]:
             .eq("org_id", org_id_for(client, facility_id))
             .order("is_working", desc=True)
             .execute().data)
+    facility = (client.table("facilities").select("code")
+                .eq("id", facility_id).limit(1).execute().data)
+    if facility and facility[0]["code"] == "NAAC":
+        from ..importers.naac import active_shift_codes
+        allowed = active_shift_codes()
+        rows = [row for row in rows if row["shift_type"] in allowed]
     return [ShiftDef.model_validate(r) for r in rows]
 
 

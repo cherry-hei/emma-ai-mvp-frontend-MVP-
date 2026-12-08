@@ -21,13 +21,16 @@ from __future__ import annotations
 import pytest
 
 from datetime import date, timedelta
+from dataclasses import replace
 
 from emma_core.importers import naac
 from emma_core.services import facility_config
+from emma_core.services import roster
 from emma_core.services.validation import (
     DEFAULT_SEQUENCE_POLICY,
     RosterSnapshot,
     _matches_any,
+    evaluate_night_rules,
     evaluate_sequence_rules,
 )
 
@@ -40,17 +43,19 @@ NAAC_SEQUENCE_CONFIG = {
          "reason": "A P shift the day before an AN double shift leaves too little rest."},
     ],
     "forbidden_after": [
-        {"shift": ["A230*", "*E"], "forbidden": ["A7", "A7X", "A7S", "A7#"],
-         "reason": "A7 the morning after A230 or an E-position shift is too short a turnaround."},
+        {"shift": ["A230*"], "required_tasks": ["e"],
+         "forbidden": ["A7", "A7X", "A7S", "A7#"],
+         "reason": "A7 cannot follow an A230 shift carrying E duty."},
     ],
     "no_consecutive": [
-        {"codes": ["A130", "A230E"],
+        {"task_pairs": [["e", "廚"]],
          "reason": "Kitchen duty and the A230 E-position cannot fall on consecutive days."},
     ],
 }
 
 
-def _naac_snapshot(shifts, assignments, *, staff_id="staff-1") -> RosterSnapshot:
+def _naac_snapshot(shifts, assignments, *, staff_id="staff-1", tasks=(),
+                   task_definitions=()) -> RosterSnapshot:
     return RosterSnapshot(
         facility_id="facility-naac",
         roster_version_id="version-1",
@@ -61,6 +66,8 @@ def _naac_snapshot(shifts, assignments, *, staff_id="staff-1") -> RosterSnapshot
         staff=({"id": staff_id, "rank": "PCW", "employment_type": "local_ft"},),
         shifts=tuple(shifts),
         assignments=tuple(assignments),
+        task_assignments=tuple(tasks),
+        task_definitions=tuple(task_definitions),
         rule_definitions=({
             "id": "rule-seq", "facility_id": "facility-naac",
             "rule_code": "shift_sequence", "severity": "hard", "active": True,
@@ -338,6 +345,57 @@ def test_sequence_rules_are_off_by_default():
     assert DEFAULT_SEQUENCE_POLICY["no_consecutive"] == []
 
 
+def test_returned_naac_sheet_limits_new_shift_choices():
+    active = naac.active_shift_codes()
+    assert len(active) == 87
+    assert {"A7", "A230", "A7N10", "NO", "O"} <= active
+    assert "B830" not in active
+    assert active <= set(naac.load_shift_codes())
+    assert len(naac.load_shift_codes()) > len(active)
+
+
+def test_confirmed_combined_night_code_requires_no_then_o():
+    shifts, assignments = _roster((0, "A7N10"), (1, "NO"), (2, "O"))
+    rule = {"id": "night", "rule_code": "night_chain", "active": True,
+            "severity": "hard", "config_json": {
+                "night_shift_types": ["A7N10"], "sleep_codes": ["NO"],
+                "day_off_codes": ["O"]}}
+    snapshot = replace(_naac_snapshot(shifts, assignments),
+                       rule_definitions=(rule,))
+    assert evaluate_night_rules(snapshot) == []
+    snapshot = replace(snapshot, shifts=(shifts[0], shifts[2]),
+                       assignments=(assignments[0], assignments[2]))
+    assert [v["rule_code"] for v in evaluate_night_rules(snapshot)] == ["night_chain"]
+
+
+def test_naac_shift_options_exclude_retired_codes_without_deleting_definitions(monkeypatch):
+    class Query:
+        def __init__(self, rows):
+            self.data = rows
+
+        def select(self, *_args): return self
+        def eq(self, key, value):
+            self.data = [row for row in self.data if row[key] == value]
+            return self
+        def order(self, *_args, **_kwargs): return self
+        def limit(self, count):
+            self.data = self.data[:count]
+            return self
+        def execute(self): return self
+
+    class Client:
+        def table(self, name):
+            if name == "facilities":
+                return Query([{"id": "naac", "code": "NAAC"}])
+            return Query([
+                {"id": "one", "org_id": "org", "shift_type": "A7"},
+                {"id": "two", "org_id": "org", "shift_type": "B830"},
+            ])
+
+    monkeypatch.setattr(roster, "org_id_for", lambda *_args: "org")
+    assert [row.shift_type for row in roster.get_shift_defs(Client(), "naac")] == ["A7"]
+
+
 @pytest.mark.parametrize(("codes", "patterns", "expected"), [
     ({"A230", "A7"},    ["A230*"],  {"A230"}),
     ({"A230E", "A7"},   ["A230*"],  {"A230E"}),   # prefix catches the task marker
@@ -372,31 +430,36 @@ def test_an_a_shift_the_day_before_an_an_shift_is_allowed():
     assert evaluate_sequence_rules(_naac_snapshot(shifts, assignments)) == []
 
 
-def test_a7_the_morning_after_a230_is_caught():
+def test_a7_after_a230_e_duty_is_caught():
     shifts, assignments = _roster((0, "A230"), (1, "A7"))
-    violations = evaluate_sequence_rules(_naac_snapshot(shifts, assignments))
+    tasks = ({"shift_assignment_id": "assign-0", "task_id": "e-def",
+              "task_label": "Laundry and ointment"},)
+    definitions = ({"id": "e-def", "task_code": "e"},)
+    violations = evaluate_sequence_rules(_naac_snapshot(
+        shifts, assignments, tasks=tasks, task_definitions=definitions))
     assert _codes(violations) == ["shift_sequence"]
     assert violations[0]["details"]["relation"] == "after"
 
 
-def test_a7_after_an_e_position_is_caught_by_the_suffix_pattern():
-    """The E position rides on any morning duty, so the rule matches the marker
-    rather than the duty - `A9E` has to trip it just as `A230E` does."""
-    shifts, assignments = _roster((0, "A9E"), (1, "A7"))
-    violations = evaluate_sequence_rules(_naac_snapshot(shifts, assignments))
-    assert _codes(violations) == ["shift_sequence"]
+def test_plain_a230_does_not_imply_e_duty():
+    shifts, assignments = _roster((0, "A230"), (1, "A7"))
+    assert evaluate_sequence_rules(_naac_snapshot(shifts, assignments)) == []
 
 
 def test_kitchen_duty_on_consecutive_days_is_caught():
-    shifts, assignments = _roster((0, "A130"), (1, "A230E"))
-    violations = evaluate_sequence_rules(_naac_snapshot(shifts, assignments))
+    shifts, assignments = _roster((0, "A130"), (1, "A230"))
+    tasks = ({"shift_assignment_id": "assign-0", "task_label": "廚"},
+             {"shift_assignment_id": "assign-1", "task_label": "e"})
+    violations = evaluate_sequence_rules(_naac_snapshot(shifts, assignments, tasks=tasks))
     assert _codes(violations) == ["shift_sequence"]
-    assert violations[0]["details"]["relation"] == "no_consecutive"
+    assert violations[0]["details"]["relation"] == "no_consecutive_tasks"
 
 
 def test_kitchen_duty_with_a_day_between_is_allowed():
-    shifts, assignments = _roster((0, "A130"), (2, "A230E"))
-    assert evaluate_sequence_rules(_naac_snapshot(shifts, assignments)) == []
+    shifts, assignments = _roster((0, "A130"), (2, "A230"))
+    tasks = ({"shift_assignment_id": "assign-0", "task_label": "廚"},
+             {"shift_assignment_id": "assign-1", "task_label": "e"})
+    assert evaluate_sequence_rules(_naac_snapshot(shifts, assignments, tasks=tasks)) == []
 
 
 def test_eight_consecutive_days_is_allowed_and_nine_is_not():

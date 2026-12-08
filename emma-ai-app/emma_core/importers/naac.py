@@ -44,6 +44,7 @@ DATA = pathlib.Path(__file__).resolve().parent / "data"
 SHIFT_CODES_CSV = DATA / "naac_shift_codes.csv"
 ESCORT_LOCATIONS_CSV = DATA / "naac_escort_locations.csv"
 TASK_CODES_CSV = DATA / "naac_task_codes.csv"
+ACTIVE_SHIFT_CODES = DATA / "naac_active_shift_codes.txt"
 
 
 # ── the code grammar ─────────────────────────────────────────────────────────
@@ -333,6 +334,12 @@ def load_shift_codes() -> dict[str, NaacShiftCode]:
                 ph_fraction=_f(row["ph_fraction"]),
             )
     return out
+
+
+def active_shift_codes() -> set[str]:
+    """Codes NAAC marked Y in its returned shift sheet on 8 Dec 2026."""
+    return {code for line in ACTIVE_SHIFT_CODES.read_text(encoding="utf-8").splitlines()
+            if (code := line.strip())}
 
 
 @functools.lru_cache(maxsize=1)

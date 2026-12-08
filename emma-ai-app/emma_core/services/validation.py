@@ -710,10 +710,9 @@ def _matches_any(codes: set[str], patterns: Iterable[str]) -> set[str]:
 
     `*` is a wildcard at either end, and both ends are needed because NAAC writes
     two different things into the duty code. `A230*` is a prefix and catches
-    `A230`, `A230e`, `A230#` - the rule is about the duty and the trailing letter
-    is a task marker. `*E` is a suffix and catches `A230E`, `A7E`, `A9E` - that
-    rule is about the E position, which is a task that can sit on any morning
-    duty. A bare pattern is an exact match.
+    `A230` and `A230#`; task requirements are checked separately against the
+    assignment. `*E` is a suffix for historical codes that contain that marker.
+    A bare pattern is an exact match.
     """
     hit: set[str] = set()
     for pattern in patterns:
@@ -753,9 +752,28 @@ def evaluate_sequence_rules(snapshot: RosterSnapshot) -> list[dict]:
     violations: list[dict] = []
     shift_by_staff_day: dict[str, dict[Date, list[dict]]] = defaultdict(
         lambda: defaultdict(list))
-    for _assignment, shift, staff in _active_assignments(snapshot, working_only=True):
+    assignment_shift: dict[str, tuple[str, str, Date]] = {}
+    for assignment, shift, staff in _active_assignments(snapshot, working_only=True):
         if staff:
-            shift_by_staff_day[staff["id"]][_as_date(shift["date"])].append(shift)
+            day = _as_date(shift["date"])
+            shift_by_staff_day[staff["id"]][day].append(shift)
+            assignment_shift[assignment["id"]] = (staff["id"], shift["id"], day)
+
+    task_codes = {row["id"]: str(row.get("task_code") or "").upper()
+                  for row in snapshot.task_definitions}
+    tasks_by_shift: dict[tuple[str, str], set[str]] = defaultdict(set)
+    tasks_by_day: dict[str, dict[Date, set[str]]] = defaultdict(
+        lambda: defaultdict(set))
+    for task in snapshot.task_assignments:
+        assigned = assignment_shift.get(task.get("shift_assignment_id"))
+        if not assigned:
+            continue
+        staff_id, shift_id, day = assigned
+        code = task_codes.get(task.get("task_id")) or str(
+            task.get("task_label") or "").strip().upper()
+        if code:
+            tasks_by_shift[(staff_id, shift_id)].add(code)
+            tasks_by_day[staff_id][day].add(code)
 
     for staff_id, by_day in shift_by_staff_day.items():
         codes_by_day = {
@@ -787,6 +805,15 @@ def evaluate_sequence_rules(snapshot: RosterSnapshot) -> list[dict]:
 
             for rule in forbidden_after:
                 anchors = _matches_any(codes, rule.get("shift") or ())
+                required_tasks = {str(value).upper() for value in
+                                  rule.get("required_tasks") or ()}
+                if required_tasks:
+                    anchors = {
+                        str(shift.get("shift_type") or "").upper()
+                        for shift in by_day[day]
+                        if str(shift.get("shift_type") or "").upper() in anchors
+                        and tasks_by_shift[(staff_id, shift["id"])] & required_tasks
+                    }
                 clashes = _matches_any(following, rule.get("forbidden") or ())
                 if anchors and clashes:
                     violations.append(_violation(
@@ -801,6 +828,25 @@ def evaluate_sequence_rules(snapshot: RosterSnapshot) -> list[dict]:
                     ))
 
             for rule in no_consecutive:
+                task_pairs = rule.get("task_pairs") or ()
+                if task_pairs:
+                    today_tasks = tasks_by_day[staff_id][day]
+                    next_tasks = tasks_by_day[staff_id][day + timedelta(days=1)]
+                    clash = any(
+                        (str(a).upper() in today_tasks and str(b).upper() in next_tasks)
+                        or (str(b).upper() in today_tasks and str(a).upper() in next_tasks)
+                        for a, b in task_pairs
+                    )
+                    if clash:
+                        violations.append(_violation(
+                            "shift_sequence", rule.get("reason") or
+                            "These tasks cannot fall on consecutive days.",
+                            shift_id=by_day[day][0]["id"], staff_id=staff_id,
+                            on_date=day, rule_definition_id=rule_id,
+                            severity=severity,
+                            details={"relation": "no_consecutive_tasks"},
+                        ))
+                    continue
                 group = rule.get("codes") or ()
                 today = _matches_any(codes, group)
                 tomorrow = _matches_any(following, group)
