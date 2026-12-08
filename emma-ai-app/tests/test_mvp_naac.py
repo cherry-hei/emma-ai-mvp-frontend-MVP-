@@ -368,7 +368,7 @@ def test_confirmed_combined_night_code_requires_no_then_o():
     assert [v["rule_code"] for v in evaluate_night_rules(snapshot)] == ["night_chain"]
 
 
-def test_naac_shift_options_exclude_retired_codes_without_deleting_definitions(monkeypatch):
+def test_naac_retired_codes_remain_readable_but_unavailable_for_assignment(monkeypatch):
     class Query:
         def __init__(self, rows):
             self.data = rows
@@ -396,7 +396,9 @@ def test_naac_shift_options_exclude_retired_codes_without_deleting_definitions(m
             ])
 
     monkeypatch.setattr(roster, "org_id_for", lambda *_args: "org")
-    assert [row.shift_type for row in roster.get_shift_defs(Client(), "naac")] == ["A7"]
+    definitions = roster.get_shift_defs(Client(), "naac")
+    assert [row.shift_type for row in definitions] == ["A7", "B830"]
+    assert [row.shift_type for row in definitions if row.available_for_assignment] == ["A7"]
     with pytest.raises(ValueError, match="facility not found"):
         roster.get_shift_defs(Client(facility=False), "naac")
 
@@ -449,6 +451,27 @@ def test_a7_after_a230_e_duty_is_caught():
 def test_plain_a230_does_not_imply_e_duty():
     shifts, assignments = _roster((0, "A230"), (1, "A7"))
     assert evaluate_sequence_rules(_naac_snapshot(shifts, assignments)) == []
+
+
+def test_legacy_planner_e_task_is_checked_without_database_writes():
+    shifts, assignments = _roster((0, "A230"), (1, "A7"))
+    assignments[0]["tasks"] = ["e"]
+    violations = evaluate_sequence_rules(_naac_snapshot(shifts, assignments))
+    assert _codes(violations) == ["shift_sequence"]
+
+
+def test_retired_shift_cannot_be_assigned_through_api(monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from api.routers import roster as router
+    from emma_core.models import ShiftDef
+
+    monkeypatch.setattr(router.svc, "get_shift_defs", lambda *_: [
+        ShiftDef(id="retired", shift_type="B830", available_for_assignment=False)])
+    with pytest.raises(HTTPException) as error:
+        router._upsert_cell(SimpleNamespace(shift_type="B830"),
+                            SimpleNamespace(client=None, facility_id="naac"), action="create")
+    assert error.value.status_code == 422
 
 
 def test_kitchen_duty_on_consecutive_days_is_caught():

@@ -26,9 +26,10 @@ begin
         elsif prior.rule_code = 'night_chain'
               and prior.config_json -> 'night_shift_types' =
                   '["AN","N","N10","N1015","N1030","K10"]'::jsonb then
-            updated_config := jsonb_set(prior.config_json, '{night_shift_types}',
-                (prior.config_json -> 'night_shift_types') ||
-                '["A7N10","G7N10","G7N1015","A7N1015","G7xN1015"]'::jsonb);
+            -- The source requires NO then O after AN (combined day/night)
+            -- duties. It does not establish that chain for ordinary N/K duties.
+            updated_config := prior.config_json ||
+                '{"night_shift_types":["AN","A7N10","G7N10","G7N1015","A7N1015","G7xN1015"],"sleep_codes":["NO"],"day_off_codes":["O"],"chain_employment_types":["local_ft"],"an_monthly_limit":0,"nurse_night_monthly_limit":0,"cooldown_ranks":[]}'::jsonb;
         end if;
 
         if updated_config is not null then

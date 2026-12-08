@@ -108,6 +108,9 @@ def _upsert_cell(body: CellWriteRequest, ctx: AuthCtx, *, action: str):
     if not sd:
         raise api_error(422, "unknown_shift_type",
                         f"'{body.shift_type}' is not a shift type for this facility.")
+    if not sd.available_for_assignment:
+        raise api_error(422, "inactive_shift_type",
+                        f"'{body.shift_type}' is no longer available for new assignments.")
     scheduling_svc.validate_task_labels(
         ctx.client,
         ctx.facility_id,

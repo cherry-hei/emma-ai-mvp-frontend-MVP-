@@ -104,6 +104,7 @@ export interface ShiftDef {
   end_time?: string | null
   cross_midnight: boolean
   is_working: boolean
+  available_for_assignment?: boolean
   /** Present only on split shifts; null means one contiguous window. */
   segments?: ShiftSegment[] | null
   paid_minutes?: number | null

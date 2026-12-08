@@ -762,7 +762,14 @@ def evaluate_sequence_rules(snapshot: RosterSnapshot) -> list[dict]:
     task_codes = {row["id"]: str(row.get("task_code") or "").upper()
                   for row in snapshot.task_definitions}
     tasks_by_shift: dict[tuple[str, str], set[str]] = defaultdict(set)
-    for task in snapshot.task_assignments:
+    reconciled_tasks = scheduling._reconciled_task_rows(
+        task_rows=snapshot.task_assignments,
+        assignments=snapshot.assignments,
+        shifts_by_id={row["id"]: row for row in snapshot.shifts},
+        staff_by_id={row["id"]: row for row in snapshot.staff},
+        task_definitions=list(snapshot.task_definitions),
+    )
+    for task in reconciled_tasks:
         assigned = assignment_shift.get(task.get("shift_assignment_id"))
         if not assigned:
             continue

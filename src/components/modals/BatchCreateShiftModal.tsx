@@ -118,7 +118,7 @@ export function BatchCreateShiftModal({
                   <SelectValue placeholder={L.selectShift} />
                 </SelectTrigger>
                 <SelectContent>
-                  {shiftDefs.filter(sd => sd.is_working).map(sd => (
+                  {shiftDefs.filter(sd => sd.is_working && sd.available_for_assignment !== false).map(sd => (
                     <SelectItem key={sd.id} value={sd.shift_type}>
                       {sd.shift_type}{sd.label ? ` · ${sd.label}` : ''} ({sd.start_time?.slice(0,5) || '?'}-{sd.end_time?.slice(0,5) || '?'})
                     </SelectItem>

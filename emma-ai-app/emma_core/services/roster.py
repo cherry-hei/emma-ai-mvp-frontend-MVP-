@@ -144,7 +144,8 @@ def get_shift_defs(client, facility_id: str) -> list[ShiftDef]:
     if facility[0]["code"] == "NAAC":
         from ..importers.naac import active_shift_codes
         allowed = active_shift_codes()
-        rows = [row for row in rows if row["shift_type"] in allowed]
+        rows = [{**row, "available_for_assignment": row["shift_type"] in allowed}
+                for row in rows]
     return [ShiftDef.model_validate(r) for r in rows]
 
 

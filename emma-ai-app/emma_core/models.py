@@ -25,6 +25,7 @@ class ShiftDef(BaseModel):
     end_time: str | None = None
     cross_midnight: bool = False
     is_working: bool = True
+    available_for_assignment: bool = True
     # Split shifts (A/N) carry their separate duty windows; None = contiguous.
     segments: list[dict] | None = None
     paid_minutes: int | None = None

@@ -439,7 +439,7 @@ export function CreateShiftModal({
                       <SelectValue placeholder={L.pick_shift} />
                     </SelectTrigger>
                     <SelectContent>
-                      {shiftDefs.map((sd) => (
+                      {shiftDefs.filter((sd) => sd.available_for_assignment !== false).map((sd) => (
                         <SelectItem key={sd.id} value={sd.shift_type}>
                           {sd.shift_type}{sd.label ? ` · ${sd.label}` : ''}
                         </SelectItem>
