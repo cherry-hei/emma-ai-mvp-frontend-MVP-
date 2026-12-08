@@ -139,7 +139,9 @@ def get_shift_defs(client, facility_id: str) -> list[ShiftDef]:
             .execute().data)
     facility = (client.table("facilities").select("code")
                 .eq("id", facility_id).limit(1).execute().data)
-    if facility and facility[0]["code"] == "NAAC":
+    if not facility:
+        raise ValueError("facility not found")
+    if facility[0]["code"] == "NAAC":
         from ..importers.naac import active_shift_codes
         allowed = active_shift_codes()
         rows = [row for row in rows if row["shift_type"] in allowed]

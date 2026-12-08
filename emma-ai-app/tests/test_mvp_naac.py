@@ -384,9 +384,12 @@ def test_naac_shift_options_exclude_retired_codes_without_deleting_definitions(m
         def execute(self): return self
 
     class Client:
+        def __init__(self, facility=True):
+            self.facility = facility
+
         def table(self, name):
             if name == "facilities":
-                return Query([{"id": "naac", "code": "NAAC"}])
+                return Query([{"id": "naac", "code": "NAAC"}] if self.facility else [])
             return Query([
                 {"id": "one", "org_id": "org", "shift_type": "A7"},
                 {"id": "two", "org_id": "org", "shift_type": "B830"},
@@ -394,6 +397,8 @@ def test_naac_shift_options_exclude_retired_codes_without_deleting_definitions(m
 
     monkeypatch.setattr(roster, "org_id_for", lambda *_args: "org")
     assert [row.shift_type for row in roster.get_shift_defs(Client(), "naac")] == ["A7"]
+    with pytest.raises(ValueError, match="facility not found"):
+        roster.get_shift_defs(Client(facility=False), "naac")
 
 
 @pytest.mark.parametrize(("codes", "patterns", "expected"), [
