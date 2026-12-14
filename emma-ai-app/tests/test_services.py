@@ -24,7 +24,13 @@ def test_roster_grid_shape():
     under either fixture, but the number of staff and who works day 0 belong to
     the data, not to the contract.
     """
-    grid = get_roster_grid(sb, _facility("A"))
+    # Use the seeded manual draft, not a later empty period from the UI.
+    fid = _facility("A")
+    seed = (sb.table("roster_versions").select("id")
+            .eq("facility_id", fid).eq("version_type", "manual").eq("status", "draft")
+            .order("created_at").limit(1).execute().data)
+    assert seed, "Home A needs its seeded roster"
+    grid = get_roster_grid(sb, fid, version_id=seed[0]["id"])
     assert grid.version_id and grid.status == "draft"
     assert grid.rows, "the grid should carry the facility's staff"
     assert len(grid.dates) == 28                  # Home A rosters a 28-day cycle

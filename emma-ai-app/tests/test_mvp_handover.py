@@ -218,7 +218,7 @@ def test_a_cell_write_logs_the_action_it_was(
         monkeypatch, audit_rows, ctx, handler, action):
     """Adding a shift and changing one are different events to whoever reads this."""
     monkeypatch.setattr(roster_router.svc, "get_shift_defs",
-                        lambda *a, **k: [SimpleNamespace(shift_type="A")])
+                        lambda *a, **k: [SimpleNamespace(shift_type="A", available_for_assignment=True)])
     monkeypatch.setattr(roster_router.scheduling_svc, "validate_task_labels",
                         lambda *a, **k: None)
     monkeypatch.setattr(roster_router.svc, "set_cell", lambda *a, **k: "sa1")

@@ -31,6 +31,10 @@ class _Query:
         self.filters.append((col, val))
         return self
 
+    def is_(self, col, val):
+        assert val == "null"
+        return self.eq(col, None)
+
     def in_(self, col, vals):
         self.ins.append((col, {str(v) for v in vals}))
         return self

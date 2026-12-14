@@ -475,7 +475,7 @@ def test_publishing_a_roster_notifies_everyone_rostered_in_it():
     assert {n["staff_id"] for n in made} == {"s1", "s2"}
     assert made[0]["event_type"] == "roster_published"
     # The span the staff member is being told about, from the version's shifts.
-    assert made[0]["body"] == "2026-09-01 – 2026-09-02"
+    assert made[0]["body"] == "2026-09-01 - 2026-09-02"
 
 
 def test_one_notification_per_person_not_per_shift():

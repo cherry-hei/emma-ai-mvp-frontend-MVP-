@@ -17,8 +17,9 @@ from dataclasses import dataclass, fields
 from datetime import date as Date, datetime as DateTime, time as Time, timedelta, timezone
 from typing import Iterable, Mapping
 
+from .. import naac_rules
 from ..constants import can_cover_rank
-from ..shifttime import envelope, paid_minutes, to_minutes
+from ..shifttime import duty_segments, envelope, paid_minutes, to_minutes
 from . import compliance, scheduling
 from ._common import assignments_for_shifts
 from .organisations import org_id_for
@@ -130,6 +131,8 @@ class RosterSnapshot:
     future_debts: tuple[dict, ...] = ()
     prior_night_assignments: tuple[dict, ...] = ()
     roi_settings: dict | None = None
+    adjacent_cells: tuple[dict, ...] = ()
+    has_next_published: bool = False
 
     @property
     def period_days(self) -> int:
@@ -304,6 +307,15 @@ def evaluate_core_constraints(snapshot: RosterSnapshot) -> list[dict]:
     shifts_by_staff: dict[str, list[dict]] = defaultdict(list)
     for assignment, shift, staff in _active_assignments(snapshot):
         assignments_by_shift[shift["id"]].append(assignment)
+        if snapshot.facility.get("code") == "NAAC":
+            ranks = naac_rules.RANKS.get(shift["shift_type"])
+            rank = staff.get("rank") if staff else assignment.get("role")
+            if ranks and rank not in ranks:
+                violations.append(_violation(
+                    "assignment_eligibility", f"{shift['shift_type']} requires {' / '.join(sorted(ranks))}.",
+                    staff_id=assignment.get("staff_id"), shift_id=shift["id"], on_date=shift["date"],
+                    details={"source": naac_rules.VERSION, "allowed_ranks": sorted(ranks)},
+                ))
         if staff and shift.get("is_working", True):
             shifts_by_staff[staff["id"]].append(shift)
 
@@ -561,9 +573,12 @@ def evaluate_night_rules(snapshot: RosterSnapshot) -> list[dict]:
         DEFAULT_NIGHT_POLICY,
     )
     night_types = {str(value).upper() for value in policy["night_shift_types"]}
+    naac = snapshot.facility.get("code") == "NAAC"
     chain_employment = set(policy["chain_employment_types"])
     sleep_codes = {str(value).upper() for value in policy["sleep_codes"]}
     day_off_codes = {str(value).upper() for value in policy["day_off_codes"]}
+    if naac:
+        night_types = naac_rules.AN
     cooldown_ranks = {str(value).upper() for value in policy["cooldown_ranks"]}
     an_limit = int(policy.get("an_monthly_limit") or 0)
     nurse_limit = int(policy.get("nurse_night_monthly_limit") or 0)
@@ -572,11 +587,22 @@ def evaluate_night_rules(snapshot: RosterSnapshot) -> list[dict]:
     shifts_by_staff_day: dict[str, dict[Date, list[dict]]] = defaultdict(
         lambda: defaultdict(list)
     )
+    violations: list[dict] = []
     for _assignment, shift, staff in _active_assignments(snapshot):
+        code = str(shift.get("shift_type") or "").upper()
+        if naac and not staff and (code in naac_rules.AN or code.endswith("#")):
+            violations.append(_violation(
+                "recovery_staff_required", f"{code} requires an identified staff member for recovery.",
+                shift_id=shift["id"], on_date=shift["date"],
+            ))
         if staff:
             shifts_by_staff_day[staff["id"]][_as_date(shift["date"])].append(shift)
 
-    violations: list[dict] = []
+    if naac:
+        for row in snapshot.adjacent_cells:
+            if row["staff_id"] in staff_by_id:
+                shifts_by_staff_day[row["staff_id"]][_as_date(row["date"])].append(row)
+
     for staff_id, by_day in shifts_by_staff_day.items():
         staff = staff_by_id[staff_id]
         employment = staff.get("employment_type")
@@ -585,51 +611,46 @@ def evaluate_night_rules(snapshot: RosterSnapshot) -> list[dict]:
         for day, shifts in by_day.items():
             for shift in shifts:
                 code = str(shift.get("shift_type") or "").upper()
-                if code == "AN":
+                in_period = snapshot.period_start <= day <= snapshot.period_end
+                if in_period and code == "AN":
                     monthly_an[(day.year, day.month)].append(shift)
-                if code in night_types and staff.get("rank") in cooldown_ranks:
+                if in_period and code in night_types and staff.get("rank") in cooldown_ranks:
                     monthly_nurse_nights[(day.year, day.month)].append(shift)
-                if code not in night_types or employment not in chain_employment:
+                if day > snapshot.period_end:
                     continue
-                next_day = day + timedelta(days=1)
-                third_day = day + timedelta(days=2)
-                next_types = {
-                    str(row.get("shift_type") or "").upper()
-                    for row in by_day.get(next_day, ())
-                }
-                third_types = {
-                    str(row.get("shift_type") or "").upper()
-                    for row in by_day.get(third_day, ())
-                }
+                if naac:
+                    required = [(date, {value}) for date, value in naac_rules.recovery_days(day, code)]
+                elif code in night_types and employment in chain_employment:
+                    required = [(day + timedelta(days=1), sleep_codes),
+                                (day + timedelta(days=2), day_off_codes)]
+                else:
+                    continue
                 missing = []
-                if (
-                    next_day <= snapshot.period_end
-                    and not (next_types & sleep_codes)
-                ):
-                    missing.append({
-                        "offset_days": 1,
-                        "required": sorted(sleep_codes),
-                        "actual": sorted(next_types),
-                    })
-                if (
-                    third_day <= snapshot.period_end
-                    and not (third_types & day_off_codes)
-                ):
-                    missing.append({
-                        "offset_days": 2,
-                        "required": sorted(day_off_codes),
-                        "actual": sorted(third_types),
-                    })
+                for target, expected in required:
+                    if target < snapshot.period_start:
+                        continue
+                    actual = {str(s.get("shift_type") or "").upper() for s in by_day.get(target, ())}
+                    if target > snapshot.period_end and not snapshot.has_next_published:
+                        continue
+                    if naac and code.endswith("#"):
+                        expected = {"O", "O,", "DO", "OFF"}
+                    working = any(s.get("is_working") is not False for s in by_day.get(target, ()))
+                    if not actual & expected or (naac and (actual - expected or working)):
+                        missing.append({"offset_days": (target - day).days,
+                                        "required": sorted(expected), "actual": sorted(actual)})
                 if missing:
+                    supervisor = naac and code.endswith("#")
+                    message = f"{code} must be followed by a sleeping day and day off."
+                    if naac:
+                        message = (f"{code} requires a day off on the next calendar day."
+                                   if supervisor else f"{code} must be followed by NO then O.")
                     violations.append(_violation(
-                        "night_chain",
-                        f"{code} must be followed by a sleeping day and day off.",
-                        shift_id=shift["id"],
-                        staff_id=staff_id,
-                        on_date=day,
+                        "supervisor_day_off" if supervisor else "night_chain", message,
+                        shift_id=shift["id"] if in_period else None,
+                        staff_id=staff_id, on_date=max(day, snapshot.period_start),
                         unit_id=shift.get("unit_id"),
-                        rule_definition_id=rule_id,
-                        severity=severity,
+                        rule_definition_id=None if supervisor else rule_id,
+                        severity="hard" if naac else severity,
                         details={"missing": missing},
                     ))
 
@@ -746,6 +767,9 @@ def evaluate_sequence_rules(snapshot: RosterSnapshot) -> list[dict]:
     forbidden_before = list(policy.get("forbidden_before") or ())
     forbidden_after = list(policy.get("forbidden_after") or ())
     no_consecutive = list(policy.get("no_consecutive") or ())
+    naac = snapshot.facility.get("code") == "NAAC"
+    if naac:
+        max_run = min(max_run or naac_rules.MAX_RUN, naac_rules.MAX_RUN)
     if not (max_run or forbidden_before or forbidden_after or no_consecutive):
         return []
 
@@ -779,6 +803,13 @@ def evaluate_sequence_rules(snapshot: RosterSnapshot) -> list[dict]:
         if code:
             tasks_by_shift[(staff_id, shift_id)].add(code)
 
+    ranks = {row["id"]: row.get("rank") for row in snapshot.staff}
+    if naac:
+        for cell in snapshot.adjacent_cells:
+            if cell["is_working"] and cell["staff_id"] in shift_by_staff_day:
+                shift_by_staff_day[cell["staff_id"]][_as_date(cell["date"])].append(cell)
+                tasks_by_shift[(cell["staff_id"], cell["id"])].update(cell.get("tasks", ()))
+
     for staff_id, by_day in shift_by_staff_day.items():
         codes_by_day = {
             day: {str(s.get("shift_type") or "").upper() for s in shifts}
@@ -788,25 +819,39 @@ def evaluate_sequence_rules(snapshot: RosterSnapshot) -> list[dict]:
             violations.extend(_run_length_violations(
                 staff_id, sorted(by_day), by_day, max_run, rule_id, severity))
 
+        pairs = naac_rules.forbidden_pairs(ranks[staff_id]) if naac else set()
         for day, codes in codes_by_day.items():
             previous = codes_by_day.get(day - timedelta(days=1), set())
             following = codes_by_day.get(day + timedelta(days=1), set())
 
-            for rule in forbidden_before:
+            if not snapshot.period_start - timedelta(days=1) <= day <= snapshot.period_end + timedelta(days=1):
+                continue
+            before_rules = list(forbidden_before) if day >= snapshot.period_start else []
+            if naac and day >= snapshot.period_start:
+                for first, second in sorted(pairs):
+                    if first not in previous or second not in codes:
+                        continue
+                    if not any(_matches_any({first}, r["forbidden"]) and
+                               _matches_any({second}, r["shift"]) for r in before_rules):
+                        before_rules.append({"shift": [second], "forbidden": [first]})
+            for rule in before_rules:
                 anchors = _matches_any(codes, rule.get("shift") or ())
                 clashes = _matches_any(previous, rule.get("forbidden") or ())
                 if anchors and clashes:
+                    confirmed = any((a, b) in pairs for a in clashes for b in anchors)
                     violations.append(_violation(
                         "shift_sequence",
                         rule.get("reason")
                         or f"{sorted(clashes)[0]} cannot be worked the day before "
                            f"{sorted(anchors)[0]}.",
                         shift_id=by_day[day][0]["id"], staff_id=staff_id, on_date=day,
-                        rule_definition_id=rule_id, severity=severity,
+                        rule_definition_id=rule_id, severity="hard" if confirmed else severity,
                         details={"relation": "before", "on_day": sorted(anchors),
                                  "previous_day": sorted(clashes)},
                     ))
 
+            if day > snapshot.period_end:
+                continue
             for rule in forbidden_after:
                 anchors = _matches_any(codes, rule.get("shift") or ())
                 required_tasks = {str(value).upper() for value in
@@ -877,6 +922,14 @@ def evaluate_sequence_rules(snapshot: RosterSnapshot) -> list[dict]:
                                  "on_day": sorted(today),
                                  "next_day": sorted(tomorrow)},
                     ))
+    if naac:
+        for item in violations:
+            item["details"]["source"] = naac_rules.VERSION
+            if not snapshot.period_start <= _as_date(item["date"]) <= snapshot.period_end:
+                item["details"]["adjacent_date"] = item["date"]
+                item["date"] = str(max(snapshot.period_start, min(
+                    _as_date(item["date"]), snapshot.period_end)))
+                item["shift_id"] = None
     return violations
 
 
@@ -906,6 +959,74 @@ def _run_length_violations(staff_id, days, by_day, max_run, rule_id, severity):
             run_start = day
         previous = day
     return out
+
+
+def evaluate_naac_staffing(snapshot: RosterSnapshot) -> list[dict]:
+    """Count people once across the home. The WA P2 target awaits the E decision."""
+    if snapshot.facility.get("code") != "NAAC":
+        return []
+    by_date = defaultdict(list)
+    for _, shift, staff in _active_assignments(snapshot, working_only=True):
+        if staff and not shift["shift_type"].startswith("EVENT:"):
+            by_date[_as_date(shift["date"])].append((staff["id"], staff["rank"], shift))
+
+    findings = []
+    calendar = _calendar_by_date(snapshot)
+    for offset in range(snapshot.period_days):
+        day = snapshot.period_start + timedelta(days=offset)
+        duties = by_date[day]
+        holiday = calendar.get(str(day), {}).get("day_type") in {
+            "public_holiday", "statutory_holiday",
+        }
+        weekday = day.weekday() < 5 and not holiday
+        nursing = naac_rules.NURSING
+
+        def count(codes, ranks=None):
+            return len({person for person, rank, shift in duties
+                        if shift["shift_type"] in codes and (ranks is None or rank in ranks)})
+
+        missing = []
+        for label, codes, ranks, minimum in naac_rules.daily_minimums(day, holiday):
+            actual = count(codes, ranks)
+            if actual < minimum:
+                missing.append(f"{label} {actual}/{minimum}")
+
+        for group, required, label, codes, ranks in naac_rules.conditional_duties(day):
+            present = len({person for person, rank, _ in duties if rank == group})
+            if present == required and not count(codes, ranks):
+                missing.append(f"{label} 0/1")
+
+        gaps = []
+        windows = naac_rules.nursing_windows(
+            ((person, rank), duty_segments(shift))
+            for person, rank, shift in duties if rank in nursing
+        )
+        for lo, hi, present in windows:
+            if len(present) < 2 and not any(rank in {"RN", "EN"} for _, rank in present):
+                gaps.append([lo, hi])
+        if gaps:
+            missing.append("10:00 to 16:00 requires one nurse or two HW throughout")
+        if missing:
+            findings.append(_violation(
+                "naac_staffing", ". ".join(missing), on_date=day,
+                details={"source": naac_rules.VERSION, "gaps_minutes": gaps, "shortfalls": missing},
+            ))
+
+        targets = []
+        wa_p2 = count({"P2"}, {"WA"})
+        if wa_p2 < naac_rules.WA_P2_TARGET:
+            targets.append(f"WA P2 {wa_p2}/{naac_rules.WA_P2_TARGET} (E counting pending)")
+        if weekday:
+            for label, codes in (("A", {"A7"}), ("P", {"A130", "P2"})):
+                actual = count(codes, nursing)
+                if actual < 2:
+                    targets.append(f"Nursing {label} {actual}/2")
+        if targets:
+            findings.append(_violation(
+                "naac_staffing_target", ". ".join(targets), on_date=day, severity="soft",
+                details={"source": naac_rules.VERSION, "targets": targets},
+            ))
+    return findings
 
 
 def _calendar_by_date(snapshot: RosterSnapshot) -> dict[str, dict]:
@@ -1865,7 +1986,11 @@ def evaluate_leave_rules(snapshot: RosterSnapshot) -> list[dict]:
 
 def _snapshot_digest(snapshot: RosterSnapshot) -> str:
     payload = {}
+    if snapshot.facility.get("code") == "NAAC":
+        payload["naac_rules"] = naac_rules.VERSION
     for item in fields(snapshot):
+        if item.name in {"adjacent_cells", "has_next_published"} and not getattr(snapshot, item.name):
+            continue
         if item.name in {"facility_id", "roster_version_id"}:
             continue
         value = getattr(snapshot, item.name)
@@ -1950,6 +2075,40 @@ def _load_prior_nights(
         and row.get("status") != "cancelled"
         and row.get("shift_id") in shift_by_id
     ]
+
+
+def adjacent_naac_cells(client, facility_id, start, end):
+    """Read only the adjacent published cycles. Never borrow a draft's cells."""
+    cells = []
+    has_next = False
+    for column, edge, lo, hi in (
+        ("period_end", start - timedelta(days=1), start - timedelta(days=8), start - timedelta(days=1)),
+        ("period_start", end + timedelta(days=1), end + timedelta(days=1), end + timedelta(days=8)),
+    ):
+        periods = (client.table("roster_periods").select("id")
+                   .eq("facility_id", facility_id).eq(column, str(edge)).execute().data)
+        if not periods:
+            continue
+        versions = (client.table("roster_versions").select("id")
+                    .eq("facility_id", facility_id).eq("status", "published")
+                    .in_("period_id", [p["id"] for p in periods]).execute().data)
+        if not versions:
+            continue
+        if column == "period_start":
+            has_next = True
+        if len(versions) != 1:
+            raise ValueError("Ambiguous published NAAC roster at period boundary")
+        shifts = (client.table("shifts").select("id,date,shift_type,is_working")
+                  .eq("facility_id", facility_id).eq("roster_version_id", versions[0]["id"])
+                  .gte("date", str(lo)).lte("date", str(hi)).execute().data)
+        by_id = {row["id"]: row for row in shifts}
+        assignments = assignments_for_shifts(client, list(by_id), facility_id=facility_id,
+                                              select="id,shift_id,staff_id,status,tasks")
+        for row in assignments:
+            if row.get("staff_id") and row.get("status") != "cancelled":
+                cells.append({**by_id[row["shift_id"]], "staff_id": row["staff_id"],
+                              "tasks": [str(t).upper() for t in row.get("tasks") or ()]})
+    return tuple(cells), has_next
 
 
 def load_snapshot(client, facility_id: str, roster_version_id: str) -> RosterSnapshot:
@@ -2142,6 +2301,9 @@ def load_snapshot(client, facility_id: str, roster_version_id: str) -> RosterSna
         .execute()
         .data
     )
+    adjacent, has_next = (), False
+    if facility.get("code") == "NAAC":
+        adjacent, has_next = adjacent_naac_cells(client, facility_id, period_start, period_end)
     return RosterSnapshot(
         facility_id=facility_id,
         roster_version_id=roster_version_id,
@@ -2171,6 +2333,7 @@ def load_snapshot(client, facility_id: str, roster_version_id: str) -> RosterSna
         prior_night_assignments=tuple(
             _load_prior_nights(client, facility_id, period_start)
         ),
+        adjacent_cells=adjacent, has_next_published=has_next,
         roi_settings=roi_rows[0] if roi_rows else None,
     )
 
@@ -2287,6 +2450,7 @@ def validate_roster(
     violations.extend(ratio_violations)
     violations.extend(evaluate_night_rules(snapshot))
     violations.extend(evaluate_sequence_rules(snapshot))
+    violations.extend(evaluate_naac_staffing(snapshot))
     violations.extend(evaluate_agency_rules(snapshot))
     violations.extend(evaluate_part_time_rules(snapshot))
     violations.extend(evaluate_leave_rules(snapshot))

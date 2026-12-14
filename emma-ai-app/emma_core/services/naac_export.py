@@ -18,7 +18,8 @@ from openpyxl.utils import get_column_letter
 from openpyxl.workbook.properties import CalcProperties
 
 from ..config import settings
-from ..importers.naac import load_shift_codes
+from .. import naac_rules
+from ..importers.naac import active_shift_codes, load_shift_codes
 from . import audit
 from ._common import (
     as_date,
@@ -267,6 +268,30 @@ def _write_hours(workbook, plan: dict, data: dict) -> None:
                 sheet.cell(row, column, f'=IF(COUNT({span})=6,SUM({span}),"")')
 
 
+def _write_active_codes(sheet):
+    """Use only reviewed dictionary fields. The original sheet contains private notes."""
+    zh = sheet.title == "代號及時數"
+    header = (("更期代號", "時數", "A更", "P更", "留宿更", "PH", "通宵更", "DO更", "備註")
+              if zh else ("Code", "Hours", "A", "P", "Sleepover", "PH", "Night", "DO", "Notes"))
+    for col, label in enumerate(header, 1):
+        _literal(sheet.cell(1, col), label)
+    specs = load_shift_codes()
+    for row, code in enumerate(sorted(active_shift_codes()), 2):
+        spec = specs[code]
+        note = ", ".join(sorted(naac_rules.RANKS.get(code, ())))
+        if code == "K10":
+            note = "時數待確認" if zh else "Hours pending"
+        elif code == "N1015":
+            note = "職級待確認" if zh else "Rank pending"
+        values = (code, None if code == "K10" else spec.paid_minutes / 60,
+                  spec.am_fraction or None, spec.pm_fraction or None,
+                  spec.sleepover_fraction or None, spec.ph_fraction or None,
+                  spec.night_fraction or None, 1 if spec.duty_supervisor else None,
+                  note or None)
+        for col, value in enumerate(values, 1):
+            _literal(sheet.cell(row, col), value)
+
+
 def render(context: dict, template: bytes, mapping: dict) -> bytes:
     """Keep approved layout and formulas; populate only declared input cells."""
     workbook = load_workbook(BytesIO(template), keep_links=False)
@@ -315,8 +340,21 @@ def render(context: dict, template: bytes, mapping: dict) -> bytes:
                         )
                 elif (cell.row, cell.column) not in preserve[sheet.title]:
                     cell.value = None
+    # Older private previews still label five unused references as pending.
+    if provisional:
+        for name in ("代號及時數", "Codes & Hours"):
+            if name in workbook.sheetnames and "recorded_hours" in mapping:
+                _write_active_codes(workbook[name])
+        for name in ("C更男女", "N更男女", "CGender", "NGender"):
+            if name in workbook.sheetnames:
+                label = "不適用" if "更" in name else "Not applicable"
+                refs = "E6, N36, AP6" if name.startswith("C") else "E6, AP6"
+                _literal(workbook[name]["A1"], f"{name} / {refs} {label}")
     for week_index, plan in enumerate(weeks):
         sheet = workbook[plan["sheet"]]
+        if provisional and "task_columns" in plan and (2, 1) in preserve[sheet.title]:
+            _literal(sheet["A2"], "只顯示現有更表記錄。工作代號待 NAAC 確認。"
+                     if "週" in sheet.title else "Roster records only. Task codes pending NAAC confirmation.")
         rows = plan.get("staff_rows") or []
         columns = plan.get("day_columns") or []
         weekdays = plan.get("weekday_labels", ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"))

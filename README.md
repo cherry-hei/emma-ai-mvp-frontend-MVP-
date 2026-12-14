@@ -56,7 +56,7 @@ through the caller's facility before using a service client for trusted writes.
   remains responsible for verdicts, eligibility and replacement ranking.
 - NAAC workbook export supports an 18-sheet preview based on the original
   28 September to 8 November TAHDuty layout. Weekly grids keep meal, shift and
-  task columns separate. Code and rule confirmation remains with NAAC.
+  task columns separate. Daily task codes still await confirmation.
 - Report previews ignore responses from an old period or signed-in identity.
   Downloads refresh expired sessions, retain draft filenames and reject empty
   or unexpected file responses. Changing the period cancels an active download.
@@ -91,7 +91,7 @@ private preview template and mapping from the reviewed Chinese originals
 run from `emma-ai-app`:
 
 ```powershell
-python scripts/prepare_naac_workbook.py "path/to/TAHDuty20260928-20261108 new2.xlsx" "path/to/NAAC 更期及工作代號確認表 (1).xlsx" ../docs/naac-m3-original-preview
+python scripts/prepare_naac_workbook.py "path/to/TAHDuty20260928-20261108 new2.xlsx" "path/to/NAAC 更期及工作代號確認表.xlsx" ../docs/naac-m3-original-preview
 ```
 
 Point the two settings at the generated `tahduty-template.xlsx` and
@@ -99,10 +99,17 @@ Point the two settings at the generated `tahduty-template.xlsx` and
 layout, merged cells and print areas without copying historical roster values,
 formulas or notes. The Chinese layout also fills the printed hours summary
 from recorded paid minutes. Unknown hours and unavailable meal codes stay blank.
-Broken formula cells stay empty and are listed on their sheets. The rule and
-reference sheets remain marked pending. The preview
+The five unused gender references stay blank. The preview
 has room for 44 staff, based on the sample. Keep source and output files out
 of git.
+
+The 14 December NAAC sheet confirms 87 active codes and 37 adjacent pairs.
+The seven bans apply to consecutive calendar days. The two A130/A230 bans
+apply only to WA. AN requires NO then O. The separate MVP supervisor rest
+rule still applies after a # duty. Published neighbours supply boundary cells.
+Migration 27 accepts the literal WA, WW, PW, UIC, WM and COOK ranks at NAAC.
+It does not convert any staff records. The WA P2 target of four is advisory
+pending E counting. N1015 rank, K10 hours and task eligibility remain open.
 
 For a different, approved template, inspect it before writing a mapping:
 

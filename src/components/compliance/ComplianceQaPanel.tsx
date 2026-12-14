@@ -159,7 +159,7 @@ export default function ComplianceQaPanel({ isZH, date, rosterVersionId, initial
             requests.current += 1
             setQuestion(e.target.value); setAnswer(null); setBusy(false)
           }} maxLength={1000} rows={5}
-            placeholder={isZH ? '例如：今日早更護士人手比例是否合規？' : 'For example: Does the morning nursing ratio meet requirements today?'}
+            placeholder={isZH ? '今日A更護士人手比例是否合規？' : 'Does today’s A shift meet the nursing ratio?'}
             className="mt-2 w-full resize-y rounded-xl border border-gray-200 bg-white p-3 text-sm leading-relaxed text-gray-900 outline-none focus:border-pink-300 focus:ring-2 focus:ring-pink-100" />
         </label>
         <div className="mt-3 flex items-center justify-between gap-3">

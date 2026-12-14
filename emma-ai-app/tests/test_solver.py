@@ -149,3 +149,33 @@ def test_empty_demand_scores_100():
         assert res.constraint_score == 100
         assert res.hard_violation_count == 0
         assert res.assignments == ()
+
+
+def test_naac_cannot_pin_a_forbidden_pair_or_work_during_carried_recovery():
+    staff = [person("a", "WA", rest=0)]
+    slots = [slot("d1", 0, "A130", A, "WA"), slot("d2", 1, "A230", P, "WA")]
+    pins = tuple(LockedAssignment("a", s.id, True) for s in slots)
+    normal = inputs(staff, slots, locks=pins)
+    assert solve_plan(normal, PlanMode.A, LIM).status != SolveStatus.INFEASIBLE
+    assert solve_plan(inputs(staff, slots, locks=pins, naac=True),
+                      PlanMode.A, LIM).status == SolveStatus.INFEASIBLE
+    prior = BaselineCell("a", date(2026, 6, 30), "A7N10", True)
+    carried = inputs(staff, slots[:1], locks=pins[:1], naac=True, adjacent_cells=(prior,))
+    assert solve_plan(carried, PlanMode.A, LIM).status == SolveStatus.INFEASIBLE
+
+
+def test_naac_generated_recovery_uses_no_and_o_and_cannot_be_anonymous(monkeypatch):
+    from emma_core.services import optimize
+
+    staff = [person("a", "WA")]
+    slots = [slot("n", 0, "G7N10", N, "WA")]
+    data = inputs(staff, slots, days=3, naac=True, locks=(LockedAssignment("a", "n", True),))
+    result = solve_plan(data, PlanMode.A, LIM)
+    assert result.assignments and result.assignments[0].staff_id == "a"
+    writes = []
+    monkeypatch.setattr(optimize, "_insert_nonworking_cell",
+                        lambda _, **kw: writes.append((kw["day"], kw["code"])))
+    optimize._writeback_night_recovery(None, "f", "v", data, result.assignments, {"NO": {}, "O": {}})
+    assert writes == [(date(2026, 7, 2), "NO"), (date(2026, 7, 3), "O")]
+    empty = solve_plan(inputs([], slots, days=3, naac=True), PlanMode.A, LIM)
+    assert not empty.assignments

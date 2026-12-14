@@ -28,6 +28,7 @@ export function AddStaffModal({ isZH, onClose, onCreated }: AddStaffModalProps) 
   const [units, setUnits] = useState<Unit[]>([])
   const [name, setName] = useState('')
   const [nameEn, setNameEn] = useState('')
+  const [isNaac, setIsNaac] = useState(false)
   const [rank, setRank] = useState('CW')
   const [employmentType, setEmploymentType] = useState('local_ft')
   const [unitId, setUnitId] = useState('')
@@ -40,6 +41,9 @@ export function AddStaffModal({ isZH, onClose, onCreated }: AddStaffModalProps) 
 
   useEffect(() => {
     let cancelled = false
+    api.me().then((profile) => {
+      if (!cancelled) setIsNaac(profile.facility?.code === 'NAAC')
+    }).catch(() => {})
     api.units().then((u) => { if (!cancelled) setUnits(u) }).catch(() => {})
     return () => { cancelled = true }
   }, [])
@@ -126,6 +130,7 @@ export function AddStaffModal({ isZH, onClose, onCreated }: AddStaffModalProps) 
             <div>
               <label className={label}>{L.rank} *</label>
               <select value={rank} onChange={(e) => setRank(e.target.value)} className={field}>
+                {isNaac && ['WA', 'WW', 'PW', 'UIC', 'WM', 'COOK'].map((r) => <option key={r} value={r}>{r}</option>)}
                 {RANKS.map((r) => <option key={r} value={r}>{r}</option>)}
               </select>
             </div>

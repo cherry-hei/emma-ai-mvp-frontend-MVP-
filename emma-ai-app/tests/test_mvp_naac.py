@@ -30,6 +30,7 @@ from emma_core.services.validation import (
     DEFAULT_SEQUENCE_POLICY,
     RosterSnapshot,
     _matches_any,
+    evaluate_naac_staffing,
     evaluate_night_rules,
     evaluate_sequence_rules,
 )
@@ -88,7 +89,7 @@ def _roster(*codes_by_offset, staff_id="staff-1"):
         shifts.append({
             "id": shift_id, "date": _day(offset), "shift_type": code,
             "start_time": "07:00", "end_time": "15:00", "cross_midnight": False,
-            "is_working": True,
+            "is_working": code not in {"NO", "O", "O,"},
         })
         assignments.append({
             "id": f"assign-{index}", "shift_id": shift_id, "staff_id": staff_id,
@@ -363,6 +364,8 @@ def test_confirmed_combined_night_code_requires_no_then_o():
     snapshot = replace(_naac_snapshot(shifts, assignments),
                        rule_definitions=(rule,))
     assert evaluate_night_rules(snapshot) == []
+    working_no = replace(snapshot, shifts=(shifts[0], {**shifts[1], "is_working": True}, shifts[2]))
+    assert _codes(evaluate_night_rules(working_no)) == ["night_chain"]
     snapshot = replace(snapshot, shifts=(shifts[0], shifts[2]),
                        assignments=(assignments[0], assignments[2]))
     assert [v["rule_code"] for v in evaluate_night_rules(snapshot)] == ["night_chain"]
@@ -534,3 +537,86 @@ def test_homes_without_a_sequence_rule_get_no_violations():
         shifts=tuple(shifts), assignments=tuple(assignments),
     )
     assert evaluate_sequence_rules(snapshot) == []
+
+
+@pytest.mark.parametrize("first,second,rank", [
+    ("A230#", "A7#", "SW"),
+    ("P2", "A7N10", "WA"), ("P2", "G7N10", "WA"),
+    ("A1", "A7N10", "WA"), ("A1", "G7N10", "WA"),
+    ("A230", "A130", "WA"), ("A130", "A230", "WA"),
+])
+def test_confirmed_pairs_are_hard_and_facility_scoped(first, second, rank):
+    snap = _naac_snapshot(*_roster((0, first), (1, second)))
+    snap = replace(snap, staff=({**snap.staff[0], "rank": rank},))
+    findings = evaluate_sequence_rules(snap)
+    assert [row["severity"] for row in findings] == ["hard"]
+    soft = replace(snap, rule_definitions=({**snap.rule_definitions[0], "severity": "soft"},))
+    assert [row["severity"] for row in evaluate_sequence_rules(soft)] == ["hard"]
+    assert not evaluate_sequence_rules(replace(snap, facility={"code": "SA"}, rule_definitions=()))
+    if {first, second} == {"A130", "A230"}:
+        assert not evaluate_sequence_rules(replace(snap, staff=({**snap.staff[0], "rank": "PCW"},)))
+
+
+def test_sequence_edges_and_recovery_cross_cycle_with_no_invented_no_to_o_rule():
+    snap = _naac_snapshot(*_roster((0, "G7N10"), (1, "NO"), (2, "O")))
+    edge = dict(snap.shifts[0], date=_day(-1), shift_type="A1", id="prior", staff_id="staff-1")
+    snap = replace(snap, period_start=date.fromisoformat(_day(0)), adjacent_cells=(edge,))
+    assert len(evaluate_sequence_rules(snap)) == 1
+    assert not evaluate_night_rules(snap)
+    following = replace(snap, period_start=date.fromisoformat(_day(1)),
+                        shifts=(snap.shifts[1],), assignments=(snap.assignments[1],),
+                        adjacent_cells=({**edge, "date": _day(0), "shift_type": "G7N10"},))
+    finding, = evaluate_night_rules(following)
+    assert finding["details"]["missing"][0]["required"] == ["O"]
+    assert finding["shift_id"] is None
+    assert not evaluate_night_rules(replace(following, adjacent_cells=()))
+
+
+def test_staffing_counts_unique_people_checks_handover_and_leaves_e_pending():
+    shifts, assignments = _roster(*[(0, code) for code in
+        ("A7#", "A230#", "A7", "P2", "A7", "A7", "A7", "A7", "A7", "P2", "A1")])
+    shifts[3].update(start_time="15:00", end_time="22:00")
+    ranks = ["WW", "PW", "EN", "EN", "WA", "WA", "WA", "WW", "PW", "SW", "WW"]
+    staff = [{"id": str(i), "rank": rank} for i, rank in enumerate(ranks)]
+    for assignment, person in zip(assignments, staff):
+        assignment["staff_id"] = person["id"]
+    day = date.fromisoformat(_day(0))
+    snap = replace(_naac_snapshot(shifts, assignments), staff=tuple(staff),
+                   period_start=day, period_end=day)
+    advisory, = evaluate_naac_staffing(snap)
+    assert advisory["severity"] == "soft" and "WA P2 0/4" in advisory["message"]
+    shifts[3]["start_time"] = "15:01"
+    assignments[6]["staff_id"] = assignments[5]["staff_id"]
+    hard, _ = evaluate_naac_staffing(snap)
+    assert hard["severity"] == "hard"
+    assert hard["details"]["gaps_minutes"] == [[900, 901]]
+    assert "WA A7 2/3" in hard["message"]
+    assert not evaluate_naac_staffing(replace(snap, facility={"code": "B"}))
+
+
+def test_missing_recovery_in_published_neighbour_and_anonymous_cover_block_publish():
+    for code in ("A7#", "A230#", "A7N10", "G7N10"):
+        shifts, assignments = _roster((0, code))
+        snap = replace(_naac_snapshot(shifts, assignments), period_end=date.fromisoformat(_day(0)))
+        assert not evaluate_night_rules(snap)
+        published = replace(snap, has_next_published=True)
+        issue, = evaluate_night_rules(published)
+        assert issue["severity"] == "hard"
+        assert issue["details"]["missing"][0]["offset_days"] == 1
+        assignments[0].update(staff_id=None, is_agency=True)
+        assert _codes(evaluate_night_rules(snap)) == ["recovery_staff_required"]
+
+
+def test_literal_rank_permissions_and_pending_codes():
+    from emma_core import naac_rules
+    from emma_core.constants import Rank
+    from emma_core.services.validation import evaluate_core_constraints
+
+    assert set(naac_rules.RANKS) <= naac.active_shift_codes()
+    assert set().union(*naac_rules.RANKS.values()) <= set(Rank)
+    assert {"N1015", "K10"}.isdisjoint(naac_rules.RANKS)
+    snap = _naac_snapshot(*_roster((0, "A230")))
+    assert "assignment_eligibility" in _codes(evaluate_core_constraints(snap))
+    wa = replace(snap, staff=({**snap.staff[0], "rank": "WA"},),
+                 assignments=({**snap.assignments[0], "role": "WA"},))
+    assert "assignment_eligibility" not in _codes(evaluate_core_constraints(wa))

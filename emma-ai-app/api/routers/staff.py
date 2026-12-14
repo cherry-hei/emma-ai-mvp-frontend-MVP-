@@ -43,9 +43,15 @@ def staff_detail(staff_id: str, ctx: AuthCtx = Depends(get_ctx)):
 # contract, because rank and employment_type decide which rules apply to a
 # person's roster.
 
+def _check_rank(ctx: AuthCtx, rank: str | None) -> None:
+    if rank in {"WA", "WW", "PW", "UIC", "WM", "COOK"} and (not ctx.profile.facility or ctx.profile.facility.code != "NAAC"):
+        raise api_error(422, "invalid_rank", f"{rank} is available only at NAAC.")
+
+
 @router.post("/staff", status_code=201)
 def create_staff(body: StaffCreate,
                  ctx: AuthCtx = Depends(require_write(Feature.STAFF_PROFILE_WRITE))):
+    _check_rank(ctx, body.rank)
     return svc.create_staff(ctx.client, ctx.facility_id, body.model_dump(),
                             actor_profile_id=ctx.profile_id,
                             actor_email=ctx.profile.email)
@@ -54,6 +60,7 @@ def create_staff(body: StaffCreate,
 @router.patch("/staff/{staff_id}")
 def update_staff(staff_id: str, body: StaffUpdate,
                  ctx: AuthCtx = Depends(require_write(Feature.STAFF_PROFILE_WRITE))):
+    _check_rank(ctx, body.rank)
     return svc.update_staff(ctx.client, ctx.facility_id, staff_id,
                             body.model_dump(exclude_unset=True),
                             actor_profile_id=ctx.profile_id,

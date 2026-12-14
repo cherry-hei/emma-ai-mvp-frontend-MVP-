@@ -12,6 +12,12 @@ class Rank(StrEnum):
     CW = "CW"
     PCW = "PCW"
     AW = "AW"
+    WA = "WA"
+    WW = "WW"
+    PW = "PW"
+    UIC = "UIC"
+    WM = "WM"
+    COOK = "COOK"
     PTA = "PTA"
     OTA = "OTA"
     SW = "SW"     # social worker

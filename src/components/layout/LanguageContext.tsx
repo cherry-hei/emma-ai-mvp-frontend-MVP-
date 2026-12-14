@@ -24,7 +24,7 @@ const ZH: Record<string, string> = {
   nav_roi:           '投資回報',
   nav_reports:       '報告',
   nav_alert:         '警報中心',
-  nav_ai:            'Emma AI',
+  nav_ai:            'Emma AI 助手',
   urgent_alert:      '🚨 緊急警報',
   staff_shortage:    'P更人手不足 - F3',
   new_request:       '+ 新增請求',

@@ -14,6 +14,7 @@ from collections import Counter
 from datetime import date as Date, datetime, timedelta, timezone
 
 from ..constants import JobStatus, PlanMode, RosterStatus, SolveStatus
+from .. import naac_rules
 from ..models import KpiSummary, OptimizeRequest, OptimizeResponse, RosterOption
 from ..solver import (
     BaselineCell,
@@ -489,6 +490,14 @@ def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=N
     night_types = {
         str(value).upper() for value in night_policy.get("night_shift_types", ())
     }
+    adjacent, has_next = (), False
+    if facility_code == "NAAC":
+        night_types = naac_rules.AN
+        cells, has_next = validation.adjacent_naac_cells(client, facility_id, period_start, period_end)
+        adjacent = tuple(
+            BaselineCell(c["staff_id"], _as_date(c["date"]), c["shift_type"].upper(), c["is_working"])
+            for c in cells
+        )
     cooldown_ranks = {
         str(value).upper() for value in night_policy.get("cooldown_ranks", ())
     }
@@ -688,6 +697,9 @@ def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=N
         exclude_staff_ids=frozenset(exclude_staff_ids or []),
         night_shift_types=frozenset(night_types),
         agency_limits=agency_limits,
+        naac=facility_code == "NAAC", adjacent_cells=adjacent, has_next_published=has_next,
+        holidays=frozenset(day for day, row in cal_by_date.items()
+                           if row.get("day_type") in {"public_holiday", "statutory_holiday"}),
     )
 
 
@@ -716,9 +728,6 @@ def run_optimization(client, request: OptimizeRequest, *, persist: bool = True,
         limits = SolverLimits(max_seconds=request.solver_limits.max_seconds,
                               workers=request.solver_limits.workers,
                               seed=request.solver_limits.seed)
-        if persist and request.writeback.archive_previous_auto:
-            _archive_previous(client, request.facility_id, request.period_id)
-
         meta: dict | None = None
         if pareto:
             solved, meta = solve_pareto(inputs, limits)
@@ -727,11 +736,18 @@ def run_optimization(client, request: OptimizeRequest, *, persist: bool = True,
                      else [PlanMode.A, PlanMode.B, PlanMode.C])
             solved = build_and_solve(inputs, modes, limits)
 
+        definitions = None
+        if persist and any(res.status != SolveStatus.INFEASIBLE for res in solved):
+            if inputs.naac:
+                definitions = _recovery_definitions(client, request.facility_id, inputs)
+            if request.writeback.archive_previous_auto:
+                _archive_previous(client, request.facility_id, request.period_id)
+
         options: list[RosterOption] = []
         for res in solved:
             version_id = None
             if persist and res.status != SolveStatus.INFEASIBLE:
-                version_id = _writeback_version(client, request, inputs, res)
+                version_id = _writeback_version(client, request, inputs, res, definitions)
             options.append(_to_option(res, version_id))
 
         _complete_job(client, job_id, options, meta=meta)
@@ -804,18 +820,36 @@ def _insert_nonworking_cell(client, *, facility_id: str, version_id: str,
     }).execute()
 
 
-def _writeback_night_recovery(client, facility_id: str, version_id: str,
-                              inputs: SolverInputs, assignments) -> None:
+def _recovery_definitions(client, facility_id, inputs):
+    codes = {"SLEEP", "DO"}
+    if inputs.naac:
+        codes = {code for duty in (*inputs.demand, *inputs.adjacent_cells)
+                 for target, code in naac_rules.recovery_days(duty.date, duty.shift_type.upper())
+                 if inputs.period_start <= target <= inputs.period_end}
+        if not codes:
+            return {}
     definitions = (
         client.table("shift_definitions").select("*")
         .eq("org_id", org_id_for(client, facility_id))
-        .in_("shift_type", ["SLEEP", "DO"])
+        .in_("shift_type", list(codes))
         .execute().data
     )
     definition_by_code = {row["shift_type"]: row for row in definitions}
-    if "SLEEP" not in definition_by_code or "DO" not in definition_by_code:
-        return
+    if not codes <= definition_by_code.keys() or (inputs.naac and any(
+            row.get("is_working") is not False for row in definitions)):
+        if inputs.naac:
+            raise ValueError("Missing or invalid non-working NAAC recovery definitions")
+        return {}
+    return definition_by_code
 
+
+def _writeback_night_recovery(client, facility_id: str, version_id: str,
+                              inputs: SolverInputs, assignments, definition_by_code=None) -> None:
+    if definition_by_code is None:
+        definition_by_code = _recovery_definitions(client, facility_id, inputs)
+    if not definition_by_code:
+        return
+    codes = naac_rules.RECOVERY if inputs.naac else ("SLEEP", "DO")
     staff_by_id = {staff.id: staff for staff in inputs.staff}
     slot_by_id = {slot.id: slot for slot in inputs.demand}
     occupied = {
@@ -824,20 +858,27 @@ def _writeback_night_recovery(client, facility_id: str, version_id: str,
         if assignment.staff_id and assignment.slot_id in slot_by_id
     }
     recovery: list[tuple[Date, str, object, StaffInput]] = []
+    for cell in inputs.adjacent_cells:
+        staff = staff_by_id.get(cell.staff_id)
+        if staff and cell.date < inputs.period_start:
+            for day, code in naac_rules.recovery_days(cell.date, cell.shift_type):
+                recovery.append((day, code, None, staff))
     for assignment in assignments:
         if not assignment.staff_id:
             continue
         staff = staff_by_id.get(assignment.staff_id)
         slot = slot_by_id.get(assignment.slot_id)
-        if (
-            not staff or not slot or staff.employment_type != "local_ft"
-            or slot.shift_type.upper() not in inputs.night_shift_types
-        ):
+        if not staff or not slot:
             continue
-        recovery.extend([
-            (slot.date + timedelta(days=1), "SLEEP", slot, staff),
-            (slot.date + timedelta(days=2), "DO", slot, staff),
-        ])
+        code = slot.shift_type.upper()
+        if inputs.naac:
+            for day, required in naac_rules.recovery_days(slot.date, code):
+                recovery.append((day, required, slot, staff))
+        elif staff.employment_type == "local_ft" and code in inputs.night_shift_types:
+            recovery.extend([
+                (slot.date + timedelta(days=1), codes[0], slot, staff),
+                (slot.date + timedelta(days=2), codes[1], slot, staff),
+            ])
 
     for day, code, source_slot, staff in sorted(
         recovery, key=lambda item: (item[0], item[3].id, item[1])
@@ -853,7 +894,7 @@ def _writeback_night_recovery(client, facility_id: str, version_id: str,
             day=day,
             code=code,
             definition=definition,
-            unit_id=source_slot.unit_id,
+            unit_id=source_slot.unit_id if source_slot else staff.primary_unit_id,
             staff=staff,
         )
         occupied.add(key)
@@ -969,7 +1010,7 @@ def _writeback_part_time_cl(client, facility_id: str, version_id: str,
         occupied.add((staff.id, recovery_day))
 
 
-def _writeback_version(client, request, inputs, res) -> str:
+def _writeback_version(client, request, inputs, res, definitions=None) -> str:
     # SQL: insert into roster_versions
     #        (facility_id, period_id, version_type, label, status, created_by)
     #      values (:facility_id, :period_id, :plan_mode, :label, 'draft', :created_by)
@@ -1061,7 +1102,7 @@ def _writeback_version(client, request, inputs, res) -> str:
         client.table("agency_assignments").insert(agency_rows).execute()
 
     _writeback_night_recovery(
-        client, request.facility_id, version_id, inputs, solved_assignments
+        client, request.facility_id, version_id, inputs, solved_assignments, definitions
     )
     _writeback_part_time_cl(
         client, request.facility_id, version_id, inputs, solved_assignments

@@ -14,6 +14,7 @@ SOURCE_SHA = "f577a07e848b2a2cd52ceb006c2c27106b1395d0db7090888af1d36fbfa90b30"
 CONFIRMATION_SHA = "627acd2af249a51feee53893ddb3b51daf42ff645460241e3ff2399586717e09"
 ORIGINAL_SOURCE_SHA = "7cba97ef85338f8c6337bc9793ffcd7c2d31f549f9303e8f95be6306f9065bd0"
 ORIGINAL_CONFIRMATION_SHA = "a269e6c0bb89eb9d52fb402c389515fc4b37df86f9aea1ba53467f8a2730afd4"
+DECEMBER_CONFIRMATION_SHA = "fe81fa8fe5375b8dfd0a6c4dab3a456f50619bd44b49fc6185ad635339672e74"
 WEEKS = [f"Week{i}" for i in range(1, 7)]
 SHEETS = [
     "Shift Code Legend", "Codes & Hours (old)", "Codes & Hours",
@@ -25,7 +26,7 @@ ORIGINAL_SHEETS = [
     "第一週", "第二週", "第三週", "第四週", "第五週", "工作表2", "第六週",
     "Hours", "PH & Off", "DO更次數", "AP更", "C更男女", "N更男女", "用膳代號",
 ]
-PENDING_FORMULAS = {"CGender": ["E6", "N36", "AP6"], "NGender": ["E6", "AP6"]}
+UNUSED_FORMULAS = {"CGender": ["E6", "N36", "AP6"], "NGender": ["E6", "AP6"]}
 STAFF_ROWS = [*range(17, 33), *range(34, 58), *range(73, 77)]
 DAY_STARTS = list(range(3, 22, 3))
 HOUR_STARTS = list(range(3, 49, 9))
@@ -75,8 +76,8 @@ def prepare(source_bytes: bytes, confirmation_bytes: bytes) -> tuple[bytes, dict
     confirmation_hash = hashlib.sha256(confirmation_bytes).hexdigest()
     if source_hash not in (SOURCE_SHA, ORIGINAL_SOURCE_SHA):
         raise ValueError("Expected Gary's reviewed 28 Sep to 8 Nov roster")
-    if confirmation_hash not in (CONFIRMATION_SHA, ORIGINAL_CONFIRMATION_SHA):
-        raise ValueError("Expected Gary's 20 November working confirmation sheet")
+    if confirmation_hash not in (CONFIRMATION_SHA, ORIGINAL_CONFIRMATION_SHA, DECEMBER_CONFIRMATION_SHA):
+        raise ValueError("Expected a reviewed NAAC confirmation sheet")
     original = source_hash == ORIGINAL_SOURCE_SHA
     sheet_names = ORIGINAL_SHEETS if original else SHEETS
     sheet_map = dict(zip(SHEETS, sheet_names, strict=True))
@@ -91,23 +92,23 @@ def prepare(source_bytes: bytes, confirmation_bytes: bytes) -> tuple[bytes, dict
     for name in sheet_names:
         _layout(source[name], book.create_sheet(name))
     pending = "待 NAAC 確認" if original else "Pending NAAC confirmation"
-    pending_cells = {}
+    unused_cells = {}
     for layout in ("Shift Code Legend", "Codes & Hours (old)", "Codes & Hours",
                    "Clinic Location Codes", "MealCodes", "PH & Off", "DOCounts",
                    "APShifts", "CGender", "NGender"):
         name = sheet_map[layout]
         note = f"{name} / {pending}"
-        if layout in PENDING_FORMULAS:
-            pending_cells[name] = PENDING_FORMULAS[layout]
-            note += " (" + ", ".join(pending_cells[name]) + ")"
+        if layout in UNUSED_FORMULAS:
+            unused_cells[name] = UNUSED_FORMULAS[layout]
+            note = f"{name} / " + ", ".join(unused_cells[name]) + (" 不適用" if original else " Not applicable")
         _literal(book[name], "A1", note, preserve)
 
     plans = []
     week_labels = {
-        "A1": "更表預覽", "A2": "只顯示現有更表記錄。代號及規則待 NAAC 確認。",
+        "A1": "更表預覽", "A2": "只顯示現有更表記錄。工作代號待 NAAC 確認。",
         "A16": "職位", "B15": "日期", "B16": "姓名",
     } if original else {
-        "A1": "TAHDuty preview", "A2": "Roster records only. Codes and rules pending NAAC confirmation.",
+        "A1": "TAHDuty preview", "A2": "Roster records only. Task codes pending NAAC confirmation.",
         "A15": "Rank", "B15": "Date", "B16": "Name",
     }
     for layout in WEEKS:
@@ -160,7 +161,7 @@ def prepare(source_bytes: bytes, confirmation_bytes: bytes) -> tuple[bytes, dict
     output = BytesIO()
     book.save(output)
     raw = output.getvalue()
-    zh_confirmation = confirmation_hash == ORIGINAL_CONFIRMATION_SHA
+    zh_confirmation = confirmation_hash != CONFIRMATION_SHA
     shift_sheet = "更期及工作代號確認" if zh_confirmation else "Shift Code Confirmation"
     task_sheet = "工作內容代號確認" if zh_confirmation else "Task Code Confirmation"
     shift_rows = list(confirmation[shift_sheet].iter_rows(min_row=2, max_col=19, values_only=True))
@@ -169,10 +170,10 @@ def prepare(source_bytes: bytes, confirmation_bytes: bytes) -> tuple[bytes, dict
         "template_sha256": hashlib.sha256(raw).hexdigest(),
         "sheet_names": sheet_names, "provisional": True,
         "source_sha256": source_hash, "confirmation_sha256": confirmation_hash,
-        "pending_formula_cells": pending_cells,
+        "not_applicable_formula_cells": unused_cells,
         "source_confirmation": {
             "shift_rows": sum(row[1] is not None for row in shift_rows),
-            "shift_active_status_answers": sum(row[1] is not None and row[15] in ("Y", "N") for row in shift_rows),
+            "shift_active_status_answers": sum(row[1] is not None and str(row[15]).strip().upper() in ("Y", "N") for row in shift_rows),
             "task_rows_pending": sum(row[0] is not None and (not row[3] or "待" in str(row[3]) or "TBC" in str(row[3])) for row in task_rows),
         },
         "weeks": plans, "preserve_ranges": preserve,
@@ -190,7 +191,7 @@ def main():
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / "tahduty-template.xlsx").write_bytes(raw)
     (args.output_dir / "tahduty-mapping.json").write_text(json.dumps(mapping, indent=2), encoding="utf-8")
-    print(f"Prepared {len(mapping['sheet_names'])} tabs. Code confirmation remains pending.")
+    print(f"Prepared {len(mapping['sheet_names'])} tabs. Task codes await confirmation.")
 
 
 if __name__ == "__main__":

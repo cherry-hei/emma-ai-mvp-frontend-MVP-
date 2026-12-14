@@ -24,6 +24,25 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 # when it would succeed but do something worth seeing first.
 CHECKS: list[tuple[str, str, str, str]] = [
     (
+        "New NAAC staff ranks used outside NAAC", "27", "block",
+        """
+        select distinct s.facility_id from public.staff s
+        join public.facilities f on f.id = s.facility_id
+        where s.rank::text in ('WA','WW','PW','UIC','WM','COOK')
+          and f.code is distinct from 'NAAC'
+        """,
+    ),
+    (
+        "NAAC rank policy requires staff RLS and tenant isolation", "27", "block",
+        """
+        select 1 where not exists (
+            select from pg_class c join pg_policy p on p.polrelid = c.oid
+            where c.oid = 'public.staff'::regclass and c.relrowsecurity
+              and p.polname = 'staff_tenant' and p.polpermissive
+        )
+        """,
+    ),
+    (
         "NAAC rule version conflicts before migration 26", "26", "block",
         """
         select r.rule_code, r.config_version

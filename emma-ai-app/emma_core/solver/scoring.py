@@ -23,6 +23,7 @@ def _ratio_short_heads(sm: SolverModel, solver, key, var) -> int:
 def _hard_units(sm: SolverModel, solver) -> int:
     return (
         sum(solver.Value(var) for var in sm.gap.values())
+        + sum(solver.Value(var) for var in sm.staffing_short.values())
         + sum(
             _ratio_short_heads(sm, solver, key, var)
             for key, var in sm.ratio_short.items()
@@ -76,6 +77,10 @@ def collect_violations(sm: SolverModel, solver) -> list[Violation]:
                     f"for {rule.staff_rank or 'configured ranks'}."
                 ),
             ))
+    for (day, label), var in sm.staffing_short.items():
+        if solver.Value(var):
+            vs.append(Violation(rule_code=ViolationCode.COVERAGE, slot_id=None,
+                                message=f"{day} NAAC staffing shortfall: {label}"))
     return vs
 
 
@@ -121,7 +126,8 @@ def build_kpi(sm: SolverModel, solver, inputs) -> SolverKpi:
         headcount_assigned=sum(1 for a in assigns if not a.is_agency),
         agency_count=sum(1 for a in assigns if a.is_agency),
         ot_minutes=sum(solver.Value(v) for v in sm.ot.values()),
-        coverage_gap=sum(solver.Value(v) for v in sm.gap.values()),
+        coverage_gap=sum(solver.Value(v) for v in sm.gap.values())
+        + sum(solver.Value(v) for v in sm.staffing_short.values()),
         ratio_breaches=len({
             key[:2] for key, var in sm.ratio_short.items() if solver.Value(var) > 0
         }),

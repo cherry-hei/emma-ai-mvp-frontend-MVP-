@@ -14,6 +14,7 @@ import math
 from dataclasses import dataclass, field
 from datetime import timedelta
 
+from .. import naac_rules
 from ..constants import can_cover_rank
 from .inputs import DemandSlot, SolverInputs, StaffInput
 from .objective import BIG_M
@@ -25,6 +26,10 @@ NOMINAL_SHIFT_MIN = 480   # one 8h shift; the common scale for day-based penalti
 def eligible(staff: StaffInput, slot: DemandSlot, inputs: SolverInputs) -> bool:
     """Hard #2 (leave) + #7 (rank/skill/audit): False for pairs that must never
     be assigned, so no variable is created for them."""
+    if inputs.naac:
+        ranks = naac_rules.RANKS.get(slot.shift_type)
+        if ranks and staff.rank not in ranks:
+            return False
     if inputs.include_staff_ids and staff.id not in inputs.include_staff_ids:
         return False
     if staff.id in inputs.exclude_staff_ids:
@@ -234,6 +239,106 @@ class SolverModel:
     eligible_by_slot: dict              # slot_id -> list[StaffInput]
     slot_by_id: dict                    # slot_id -> DemandSlot
     lock_errors: list = field(default_factory=list)
+    staffing_short: dict = field(default_factory=dict)
+
+
+def _naac_constraints(model, inputs, dates, x, works):
+    """Apply the same dated pairs to candidates and published neighbours."""
+    day = timedelta(days=1)
+    short = {}
+    preferences = []
+    demand = {date: [] for date in dates}
+    for slot in inputs.demand:
+        if not slot.is_event_overlay and not slot.shift_type.startswith("EVENT:"):
+            demand[slot.date].append(slot)
+
+    for staff in inputs.staff:
+        pairs = naac_rules.forbidden_pairs(staff.rank)
+        cells = {}
+        worked = {date: works[staff.id, date] for date in dates}
+        for cell in inputs.adjacent_cells:
+            if cell.staff_id == staff.id:
+                cells.setdefault(cell.date, []).append((cell.shift_type, 1))
+                if cell.is_working:
+                    worked[cell.date] = 1
+        for date in dates:
+            cells[date] = [(sl.shift_type.upper(), x[staff.id, sl.id]) for sl in demand[date]
+                           if (staff.id, sl.id) in x]
+        for date, duties in cells.items():
+            for code, assigned in duties:
+                for target, required in naac_rules.recovery_days(date, code):
+                    if target in demand:
+                        model.Add(assigned + worked[target] <= 1)
+                    elif date in demand and inputs.has_next_published:
+                        allowed = {"O", "O,", "DO", "OFF"} if code.endswith("#") else {required}
+                        actual = {value for value, _ in cells.get(target, ())}
+                        if not actual or not actual <= allowed or target in worked:
+                            model.Add(assigned == 0)
+                if date not in demand and date + day not in demand:
+                    continue
+                for following, other in cells.get(date + day, ()):
+                    if (code, following) in pairs or (
+                        code.startswith("P") and following in naac_rules.AN and code != "PH"
+                    ):
+                        model.Add(assigned + other <= 1)
+                    elif code == "A230" and following == "A7":
+                        avoid = model.NewBoolVar("avoid_short_change")
+                        model.Add(avoid >= assigned + other - 1)
+                        preferences.append(avoid)
+        for start in worked:
+            window = [worked.get(start + i * day, 0) for i in range(naac_rules.MAX_RUN + 1)]
+            model.Add(sum(window) <= naac_rules.MAX_RUN)
+
+    for date, slots in demand.items():
+        def headcount(codes, ranks):
+            members = []
+            for person in inputs.staff:
+                if person.rank not in ranks:
+                    continue
+                choices = [x[person.id, sl.id] for sl in slots
+                           if (codes is None or sl.shift_type in codes) and (person.id, sl.id) in x]
+                if choices:
+                    present = model.NewBoolVar("on_duty")
+                    model.AddMaxEquality(present, choices)
+                    members.append(present)
+            return sum(members)
+
+        for label, codes, ranks, minimum in naac_rules.daily_minimums(date, date in inputs.holidays):
+            deficit = model.NewIntVar(0, minimum, "staffing_short")
+            model.AddMaxEquality(deficit, [0, minimum - headcount(codes, ranks)])
+            short[date, label] = deficit
+
+        for group, required, label, codes, ranks in naac_rules.conditional_duties(date):
+            total = headcount(None, {group})
+            applies = model.NewBoolVar("staffing_pattern")
+            model.Add(total == required).OnlyEnforceIf(applies)
+            model.Add(total != required).OnlyEnforceIf(applies.Not())
+            missing = model.NewBoolVar("missing_duty")
+            model.AddMaxEquality(missing, [0, applies - headcount(codes, ranks)])
+            short[date, label] = missing
+
+        # P2 is a target only. Do not infer the task of any individual.
+        p2 = [x[s.id, sl.id] for s in inputs.staff if s.rank == "WA"
+              for sl in slots if sl.shift_type == "P2" and (s.id, sl.id) in x]
+        if p2:
+            for target in range(1, naac_rules.WA_P2_TARGET + 1):
+                below = model.NewBoolVar("below_wa_target")
+                model.Add(sum(p2) >= target).OnlyEnforceIf(below.Not())
+                model.Add(sum(p2) < target).OnlyEnforceIf(below)
+                preferences.append(below)
+        windows = naac_rules.nursing_windows(
+            (sl.id, sl.segments or ((sl.start_min, sl.end_min, sl.cross_midnight),))
+            for sl in slots
+        )
+        for lo, hi, slot_ids in windows:
+            cover = sum((1 if s.rank == "HW" else 2) * x[s.id, sid]
+                        for s in inputs.staff if s.rank in naac_rules.NURSING
+                        for sid in sorted(slot_ids) if (s.id, sid) in x)
+            missing = model.NewBoolVar("nursing_gap")
+            model.Add(cover >= 2).OnlyEnforceIf(missing.Not())
+            model.Add(cover < 2).OnlyEnforceIf(missing)
+            short[date, f"nursing {lo // 60:02}:{lo % 60:02} to {hi // 60:02}:{hi % 60:02}"] = missing
+    return short, preferences
 
 
 def build_model(inputs: SolverInputs) -> SolverModel:
@@ -283,6 +388,11 @@ def build_model(inputs: SolverInputs) -> SolverModel:
                                         f"agency_{sl.id}")
         gap[sl.id] = model.NewIntVar(0, sl.required_count, f"gap_{sl.id}")
         covered = [x[(s.id, sl.id)] for s in eligible_by_slot[sl.id]]
+        if inputs.naac:
+            ranks = naac_rules.RANKS.get(sl.shift_type)
+            if (sl.shift_type.upper() in naac_rules.AN or sl.shift_type.endswith("#")
+                    or (ranks and _synthetic_agency_rank(sl) not in ranks)):
+                model.Add(agency[sl.id] == 0)
         model.Add(sum(covered) + agency[sl.id] + gap[sl.id] == sl.required_count)
     _add_agency_limit_constraints(model, inputs, x, agency)
 
@@ -469,7 +579,7 @@ def build_model(inputs: SolverInputs) -> SolverModel:
     # contain working assignments. Writeback materialises those dates as
     # SLEEP/DO cells when the facility has matching shift definitions.
     for s in inputs.staff:
-        if s.employment_type != "local_ft":
+        if inputs.naac or s.employment_type != "local_ft":
             continue
         night_slots = [
             sl for sl in inputs.demand
@@ -519,7 +629,14 @@ def build_model(inputs: SolverInputs) -> SolverModel:
     penalties, soft_ub, raw_unmet = _build_penalties(model, inputs, dates, total_demand_minutes,
                                                      x, agency, ot, works)
 
+    staffing_short = {}
+    if inputs.naac:
+        staffing_short, avoid = _naac_constraints(model, inputs, dates, x, works)
+        penalties["unmet"] += NOMINAL_SHIFT_MIN * sum(avoid)
+        soft_ub["unmet"] += NOMINAL_SHIFT_MIN * len(avoid)
+
     return SolverModel(
+        staffing_short=staffing_short,
         model=model, inputs=inputs, x=x, agency=agency, gap=gap, ratio_short=ratio_short,
         ot=ot, works=works, penalties=penalties, soft_ub=soft_ub, raw_unmet=raw_unmet,
         eligible_by_slot=eligible_by_slot, slot_by_id=slot_by_id, lock_errors=lock_errors,
@@ -678,7 +795,7 @@ def apply_objective(sm: SolverModel, weights) -> None:
     """Minimize BIG_M·(hard slack) + Σ weight·penalty. The hard term dominates so
     the solver eliminates coverage/ratio gaps before optimizing soft trade-offs."""
     p = sm.penalties
-    hard = sum(sm.gap.values()) + sum(sm.ratio_short.values())
+    hard = sum(sm.gap.values()) + sum(sm.ratio_short.values()) + sum(sm.staffing_short.values())
     sm.model.Minimize(
         BIG_M * hard
         + weights.agency * p["agency"]

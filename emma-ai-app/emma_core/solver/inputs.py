@@ -171,6 +171,11 @@ class SolverInputs:
     exclude_staff_ids: frozenset[str] = frozenset()
     night_shift_types: frozenset[str] = frozenset()
     agency_limits: AgencyLimitsInput = AgencyLimitsInput()
+    naac: bool = False
+    has_next_published: bool = False
+    holidays: frozenset[Date] = frozenset()
+    # Published cells immediately outside this period, scoped to the facility.
+    adjacent_cells: tuple[BaselineCell, ...] = ()
 
     @property
     def period_days(self) -> int:
