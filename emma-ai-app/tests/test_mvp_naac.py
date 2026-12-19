@@ -572,7 +572,7 @@ def test_sequence_edges_and_recovery_cross_cycle_with_no_invented_no_to_o_rule()
     assert not evaluate_night_rules(replace(following, adjacent_cells=()))
 
 
-def test_staffing_counts_unique_people_checks_handover_and_leaves_e_pending():
+def test_staffing_counts_unique_people_checks_handover_and_blocks_evening_shortfall():
     shifts, assignments = _roster(*[(0, code) for code in
         ("A7#", "A230#", "A7", "P2", "A7", "A7", "A7", "A7", "A7", "P2", "A1")])
     shifts[3].update(start_time="15:00", end_time="22:00")
@@ -583,8 +583,9 @@ def test_staffing_counts_unique_people_checks_handover_and_leaves_e_pending():
     day = date.fromisoformat(_day(0))
     snap = replace(_naac_snapshot(shifts, assignments), staff=tuple(staff),
                    period_start=day, period_end=day)
-    advisory, = evaluate_naac_staffing(snap)
-    assert advisory["severity"] == "soft" and "WA P2 0/4" in advisory["message"]
+    hard, advisory = evaluate_naac_staffing(snap)
+    assert hard["severity"] == "hard" and "WA P2 0/4" in hard["message"]
+    assert advisory["severity"] == "soft" and "WA P2" not in advisory["message"]
     shifts[3]["start_time"] = "15:01"
     assignments[6]["staff_id"] = assignments[5]["staff_id"]
     hard, _ = evaluate_naac_staffing(snap)
@@ -607,16 +608,61 @@ def test_missing_recovery_in_published_neighbour_and_anonymous_cover_block_publi
         assert _codes(evaluate_night_rules(snap)) == ["recovery_staff_required"]
 
 
-def test_literal_rank_permissions_and_pending_codes():
+def test_literal_rank_permissions_and_long_nights():
     from emma_core import naac_rules
     from emma_core.constants import Rank
     from emma_core.services.validation import evaluate_core_constraints
 
     assert set(naac_rules.RANKS) <= naac.active_shift_codes()
     assert set().union(*naac_rules.RANKS.values()) <= set(Rank)
-    assert {"N1015", "K10"}.isdisjoint(naac_rules.RANKS)
+    assert naac_rules.RANKS["N1015"] == {"WW", "WA"}
+    assert naac_rules.RANKS["K10"] == {"WA"}
     snap = _naac_snapshot(*_roster((0, "A230")))
     assert "assignment_eligibility" in _codes(evaluate_core_constraints(snap))
     wa = replace(snap, staff=({**snap.staff[0], "rank": "WA"},),
                  assignments=({**snap.assignments[0], "role": "WA"},))
     assert "assignment_eligibility" not in _codes(evaluate_core_constraints(wa))
+
+
+def test_evening_counts_one_explicit_e_without_counting_a_person_twice():
+    shifts, assignments = _roster((0, "P2"), (0, "P2"), (0, "P2"), (0, "A230"))
+    staff = []
+    for i, assignment in enumerate(assignments):
+        assignment.update(staff_id=str(i), role="WA")
+        staff.append({"id": str(i), "rank": "WA"})
+    day = date.fromisoformat(_day(0))
+    snap = replace(_naac_snapshot(shifts, assignments), staff=tuple(staff),
+                   period_start=day, period_end=day)
+
+    def shortfall(snapshot):
+        return [s for s in evaluate_naac_staffing(snapshot)[0]["details"]["shortfalls"]
+                if s.startswith("WA P2")]
+
+    assert "3/4" in shortfall(snap)[0]
+    assignments[0]["tasks"] = ["e"]
+    assert "3/4" in shortfall(snap)[0]
+    assignments[0]["tasks"] = []
+    task = {"shift_assignment_id": "assign-3", "task_id": "def", "task_label": "Laundry"}
+    linked = replace(snap, task_assignments=(task,), task_definitions=({"id": "def", "task_code": "e"},))
+    assert not shortfall(linked)
+    task["suspended_by_leave"] = True
+    assert "3/4" in shortfall(linked)[0]
+    assignments[3]["tasks"] = ["e"]
+    assert not shortfall(snap)
+    assignments[3]["staff_id"] = "0"
+    assert "3/4" in shortfall(snap)[0]
+
+
+def test_reviewed_task_codes_are_literal_and_exclude_unconfirmed_answers():
+    from scripts.import_naac_tasks import PENDING, task_row
+    assert PENDING == {"IP", "巡", "頌", "參"}
+    assert task_row("IP", "", "", "待確認", "") is None
+    assert task_row("ip", "個別訓練", "", "正確", "")["task_name"] == "ip"
+    assert task_row("CP", "", "", "已停用", "") is None
+    assert task_row("cp", "", "", "正確", "cp到訪服務")["task_name"] == "cp"
+    family = task_row("家", "old", "14:00", "需更正", "家屬會")
+    assert family["task_name_zh"] == "家屬會" and not family["needs_location"]
+    assert not family["description"]
+    assert task_row("飯", "", "", "需更正", "")["task_category"] == "naac:care"
+    assert task_row("*9", "", "", "正確", "對晚上9點藥")["requires_audit"]
+    assert task_row("©1", "", "", "需更正", "")["task_name_zh"] == "♥1"

@@ -328,6 +328,8 @@ class TaskDefOut(BaseModel):
     id: str
     task_code: str
     task_name: str | None = None
+    task_name_zh: str | None = None
+    task_category: str | None = None
     shift_type: str | None = None
     required_rank: str | None = None
     requires_audit: bool = False

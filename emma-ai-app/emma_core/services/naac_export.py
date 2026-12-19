@@ -279,11 +279,7 @@ def _write_active_codes(sheet):
     for row, code in enumerate(sorted(active_shift_codes()), 2):
         spec = specs[code]
         note = ", ".join(sorted(naac_rules.RANKS.get(code, ())))
-        if code == "K10":
-            note = "時數待確認" if zh else "Hours pending"
-        elif code == "N1015":
-            note = "職級待確認" if zh else "Rank pending"
-        values = (code, None if code == "K10" else spec.paid_minutes / 60,
+        values = (code, spec.paid_minutes / 60,
                   spec.am_fraction or None, spec.pm_fraction or None,
                   spec.sleepover_fraction or None, spec.ph_fraction or None,
                   spec.night_fraction or None, 1 if spec.duty_supervisor else None,

@@ -157,6 +157,7 @@ export function CreateShiftModal({
 
   // All tasks (for manual mode when no eligible tasks found)
   const allTasks = useMemo(() => taskDefs, [taskDefs])
+  const usesTaskCodes = taskDefs.some(t => t.task_category?.startsWith('naac:'))
 
   // The tasks to show in the picker: eligible tasks normally, all tasks in manual mode
   const pickerTasks = manualMode ? allTasks : availableTasks
@@ -232,8 +233,8 @@ export function CreateShiftModal({
 
   const addRow = () => setRows((prev) => [...prev, {
     id: `${prev.length}-${Date.now()}`,
-    start: hhmm(def?.start_time) === '--:--' ? '' : hhmm(def?.start_time),
-    end: hhmm(def?.end_time) === '--:--' ? '' : hhmm(def?.end_time),
+    start: usesTaskCodes || hhmm(def?.start_time) === '--:--' ? '' : hhmm(def?.start_time),
+    end: usesTaskCodes || hhmm(def?.end_time) === '--:--' ? '' : hhmm(def?.end_time),
     taskId: '', taskLabel: '', note: '', timingStatus: 'idle',
   }])
   const updateRow = (id: string, patch: Partial<TaskRow>) =>
@@ -513,7 +514,10 @@ export function CreateShiftModal({
                                 </SelectTrigger>
                                 <SelectContent>
                                   {pickerTasks.map((td) => (
-                                    <SelectItem key={td.id} value={td.id}>{taskLabel(td)}</SelectItem>
+                                    <SelectItem key={td.id} value={td.id}>
+                                      {taskLabel(td)}
+                                      {usesTaskCodes && td.task_name_zh && td.task_name_zh !== taskLabel(td) && ` · ${td.task_name_zh}`}
+                                    </SelectItem>
                                   ))}
                                 </SelectContent>
                               </Select>
@@ -528,6 +532,11 @@ export function CreateShiftModal({
                               {row.taskLabel || (taskDefs.find((t) => t.id === row.taskId)
                                 ? taskLabel(taskDefs.find((t) => t.id === row.taskId)!) : '—')}
                             </div>
+                            {usesTaskCodes && (
+                              <p className="text-xs text-slate-600">
+                                {taskDefs.find(t => t.id === row.taskId)?.description}
+                              </p>
+                            )}
                             {row.timingStatus === 'saved' && (
                               <div className="mt-1 text-[10px] font-semibold text-emerald-700">{L.time_saved}</div>
                             )}

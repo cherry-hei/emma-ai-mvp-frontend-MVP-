@@ -179,3 +179,20 @@ def test_naac_generated_recovery_uses_no_and_o_and_cannot_be_anonymous(monkeypat
     assert writes == [(date(2026, 7, 2), "NO"), (date(2026, 7, 3), "O")]
     empty = solve_plan(inputs([], slots, days=3, naac=True), PlanMode.A, LIM)
     assert not empty.assignments
+
+
+def test_naac_explicit_evening_post_and_next_morning():
+    from dataclasses import replace
+    staff = [person(str(i), "WA", rest=0) for i in range(4)]
+    evening = slot("e", 0, "A230", P, "WA")
+    pm = slot("pm", 0, "P2", P, "WA", cnt=3)
+    data = inputs(staff, [pm, evening], days=1, naac=True)
+    ordinary = solve_plan(data, PlanMode.A, LIM)
+    from emma_core.solver.inputs import DutyTask
+    marked = replace(evening, tasks=(DutyTask("0", "e", "def"),))
+    covered = solve_plan(replace(data, demand=(pm, marked)), PlanMode.A, LIM)
+    assert ordinary.kpi.coverage_gap == covered.kpi.coverage_gap + 1
+    next_day = slot("am", 1, "A7", A, "WA")
+    locks = (LockedAssignment("0", "e", True), LockedAssignment("0", "am", True))
+    blocked = inputs(staff, [marked, next_day], locks=locks, naac=True)
+    assert solve_plan(blocked, PlanMode.A, LIM).status == SolveStatus.INFEASIBLE

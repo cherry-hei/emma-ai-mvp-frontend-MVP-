@@ -258,28 +258,30 @@ def _naac_constraints(model, inputs, dates, x, works):
         worked = {date: works[staff.id, date] for date in dates}
         for cell in inputs.adjacent_cells:
             if cell.staff_id == staff.id:
-                cells.setdefault(cell.date, []).append((cell.shift_type, 1))
+                cells.setdefault(cell.date, []).append((cell.shift_type, 1, "E" in cell.tasks))
                 if cell.is_working:
                     worked[cell.date] = 1
         for date in dates:
-            cells[date] = [(sl.shift_type.upper(), x[staff.id, sl.id]) for sl in demand[date]
+            cells[date] = [(sl.shift_type.upper(), x[staff.id, sl.id], sl.has_e(staff.id)) for sl in demand[date]
                            if (staff.id, sl.id) in x]
         for date, duties in cells.items():
-            for code, assigned in duties:
+            for code, assigned, e_duty in duties:
                 for target, required in naac_rules.recovery_days(date, code):
                     if target in demand:
                         model.Add(assigned + worked[target] <= 1)
                     elif date in demand and inputs.has_next_published:
                         allowed = {"O", "O,", "DO", "OFF"} if code.endswith("#") else {required}
-                        actual = {value for value, _ in cells.get(target, ())}
+                        actual = {value for value, _, _ in cells.get(target, ())}
                         if not actual or not actual <= allowed or target in worked:
                             model.Add(assigned == 0)
                 if date not in demand and date + day not in demand:
                     continue
-                for following, other in cells.get(date + day, ()):
+                for following, other, _ in cells.get(date + day, ()):
                     if (code, following) in pairs or (
                         code.startswith("P") and following in naac_rules.AN and code != "PH"
                     ):
+                        model.Add(assigned + other <= 1)
+                    elif code == "A230" and e_duty and following in {"A7", "A7X", "A7S", "A7#"}:
                         model.Add(assigned + other <= 1)
                     elif code == "A230" and following == "A7":
                         avoid = model.NewBoolVar("avoid_short_change")
@@ -317,15 +319,17 @@ def _naac_constraints(model, inputs, dates, x, works):
             model.AddMaxEquality(missing, [0, applies - headcount(codes, ranks)])
             short[date, label] = missing
 
-        # P2 is a target only. Do not infer the task of any individual.
-        p2 = [x[s.id, sl.id] for s in inputs.staff if s.rank == "WA"
-              for sl in slots if sl.shift_type == "P2" and (s.id, sl.id) in x]
-        if p2:
-            for target in range(1, naac_rules.WA_P2_TARGET + 1):
-                below = model.NewBoolVar("below_wa_target")
-                model.Add(sum(p2) >= target).OnlyEnforceIf(below.Not())
-                model.Add(sum(p2) < target).OnlyEnforceIf(below)
-                preferences.append(below)
+        # Only an explicitly marked A230 can fill the single E post outside P2.
+        extra = model.NewBoolVar("wa_e")
+        model.AddMaxEquality(extra, [0] + [
+            x[s.id, sl.id] for s in inputs.staff if s.rank == "WA"
+            for sl in slots if sl.shift_type == "A230" and sl.has_e(s.id) and (s.id, sl.id) in x
+        ])
+        minimum = naac_rules.WA_P2_MINIMUM
+        deficit = model.NewIntVar(0, minimum, "wa_p2_short")
+        model.AddMaxEquality(deficit, [0, minimum - headcount({"P2"}, {"WA"}) - extra])
+        short[date, "WA P2"] = deficit
+
         windows = naac_rules.nursing_windows(
             (sl.id, sl.segments or ((sl.start_min, sl.end_min, sl.cross_midnight),))
             for sl in slots
@@ -364,7 +368,14 @@ def build_model(inputs: SolverInputs) -> SolverModel:
 
     # locks: a pin can force an otherwise-ineligible pair; also detect contradictions
     lock_errors: list[str] = []
-    seen_pins: dict[str, str] = {}      # slot_id -> pinned staff
+    if inputs.naac:
+        for slot in inputs.demand:
+            for owner in sorted({task.staff_id for task in slot.tasks}):
+                key = (owner, slot.id)
+                if key not in x:
+                    lock_errors.append(f"Review assigned tasks on {slot.date} {slot.shift_type}: owner unavailable.")
+                else:
+                    model.Add(x[key] == 1)
     for lock in inputs.locks:
         sl = slot_by_id.get(lock.slot_id)
         if sl is None:

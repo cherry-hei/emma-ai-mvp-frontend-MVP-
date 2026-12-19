@@ -2,13 +2,14 @@
 
 from datetime import timedelta
 
-VERSION = "2026-12-14"
+VERSION = "2026-12-task-sheet-v1"
 AN = frozenset({"AN", "A7N10", "G7N10", "A7N1015", "G7N1015", "G7XN1015"})
 RECOVERY = ("NO", "O")
 MAX_RUN = 8
-WA_P2_TARGET = 4
+WA_P2_MINIMUM = 4
+ROOM_TASKS = frozenset(f"執{i}" for i in range(1, 16))
 NURSING = frozenset({"RN", "EN", "HW"})
-# Literal rank lists from column R. Keep hour-based leave, K10 and N1015
+# Literal rank lists from column R. Keep hour-based leave
 # out of this lookup. Never infer that two different ranks are interchangeable.
 OFFICERS = frozenset({"SW", "WW", "PW"})
 GENERAL = frozenset({"UIC", "SW", "EN", "HW", "WW", "PW", "WA", "WM"})
@@ -24,6 +25,9 @@ RANKS = {
                      "MLx", "NPLx", "NPSLx", "PLx"), FRONTLINE),
     "A130": {"WA", "COOK"},
     "NO": {"WW", "WA"},
+    "N1015": {"WW", "WA"},
+    "K10": {"WA"},
+    "K10s": {"WA"},
     "B930": {"WA", "PCW", "COOK"},
     "P1": {"UIC", "SW", "WW", "PW", "WA", "WM"},
     "A7x": {"WA", "PCW"},

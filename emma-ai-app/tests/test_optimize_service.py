@@ -273,3 +273,26 @@ def test_additive_facility_event_becomes_solver_demand():
     ]
     assert len(event_shifts) == 1
     assert event_assignments[0]["role"] in {"CW", "HCA"}
+
+
+def test_naac_shared_slot_keeps_each_task_on_its_owner_and_preserves_times():
+    from types import SimpleNamespace
+    from emma_core.services.tasks import sync_assignment_tasks
+
+    db = FakeSupabase()
+    assignment = {"id": "a", "staff_id": "first", "shift_id": "s", "tasks": ["*9"]}
+    definition = {"id": "med", "task_code": "*9", "task_category": "naac:medication"}
+    point, = sync_assignment_tasks(db, "f", assignment, {"start_time": "14:00"}, {"*9": definition})
+    assert point["scheduled_time"] == "21:00" and point["start_at"] is None
+    linked = {"shift_assignment_id": "b", "task_label": "Laundry", "task_id": "laundry",
+              "start_at": "2026-08-04T15:00:00+08:00", "end_at": "2026-08-04T16:00:00+08:00"}
+    duties = optimize._group_duty_tasks(
+        {"a": assignment, "b": {"id": "b", "staff_id": "second", "shift_id": "s"}},
+        [point, linked], [definition, {"id": "laundry", "task_code": "e"}])
+    inserted = [{"id": "b2", "shift_id": "new", "staff_id": "second"},
+                {"id": "a2", "shift_id": "new", "staff_id": "first"}]
+    optimize._write_duty_tasks(db, "f", "v2", [SimpleNamespace(id="s", tasks=duties["s"])],
+                               {"s": "new"}, inserted)
+    rows = {r["shift_assignment_id"]: r for r in db.data["task_assignments"]}
+    assert rows["a2"]["task_label"] == "*9" and rows["a2"]["scheduled_time"] == "21:00"
+    assert rows["b2"]["task_label"] == "e" and rows["b2"]["end_at"] == linked["end_at"]

@@ -93,17 +93,21 @@ def sync_assignment_tasks(client, facility_id: str, assignment: dict,
         if label in by_label:
             continue
         at = None
-        if start is not None:                      # spread tasks across the shift
+        defn = (task_defs or {}).get(label)
+        # The reviewed dictionary has point times, variable windows and untimed duties.
+        reviewed = defn and (defn.get("task_category") or "").startswith("naac:")
+        if reviewed:
+            at = {"刷": "20:30", "電": "19:15", "零": "20:15", "*8": "08:00", "*9": "21:00"}.get(defn["task_code"])
+        elif start is not None:
             minute = (start + i * 120) % 1440
             at = f"{minute // 60:02d}:{minute % 60:02d}:00"
-        defn = (task_defs or {}).get(label)
         new_rows.append({
             "facility_id": facility_id, "shift_assignment_id": assignment["id"],
             "roster_version_id": shift.get("roster_version_id"),
             "staff_id": assignment.get("staff_id"),
             "task_id": defn["id"] if defn else None,
             "task_label": label, "scheduled_time": at,
-            "start_at": f"{str(shift.get('date'))[:10]}T{at}" if at else None,
+            "start_at": f"{str(shift.get('date'))[:10]}T{at}" if at and not reviewed else None,
             "source_type": "legacy_cell",
             "priority": _priority(label), "task_status": "pending",
         })

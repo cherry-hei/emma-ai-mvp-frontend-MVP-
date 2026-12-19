@@ -41,6 +41,19 @@ class StaffInput:
 
 
 @dataclass(frozen=True, slots=True)
+class DutyTask:
+    staff_id: str
+    code: str
+    task_id: str
+    start_at: str | None = None
+    end_at: str | None = None
+    scheduled_time: str | None = None
+    escort_location: str | None = None
+    escort_location_id: str | None = None
+    priority: str = "normal"
+
+
+@dataclass(frozen=True, slots=True)
 class DemandSlot:
     """One staffing requirement, derived from the source roster's working shifts."""
     id: str                                      # source shift id (natural key)
@@ -64,6 +77,10 @@ class DemandSlot:
     agency_allowed: bool = True
     agency_cost_scaled: int = 10                 # round(cost_multiplier * 10); 10 == 1.0x
     is_event_overlay: bool = False
+    tasks: tuple[DutyTask, ...] = ()
+
+    def has_e(self, staff_id: str) -> bool:
+        return any(t.staff_id == staff_id and t.code == "e" for t in self.tasks)
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +134,7 @@ class BaselineCell:
     date: Date
     shift_type: str
     is_working: bool
+    tasks: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

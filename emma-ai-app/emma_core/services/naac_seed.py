@@ -128,7 +128,10 @@ def provision(client, *, facility_code: str = FACILITY_CODE,
     configs = facility_config.seed_naac_configs(
         client, facility_id, created_by=created_by, overwrite=overwrite)
     shifts = seed_shift_definitions(client, facility_id, overwrite=overwrite)
-    tasks = seed_task_definitions(client, facility_id, overwrite=overwrite)
+    # The historical CSV is for isolated fixtures only. Import the reviewed tab
+    # separately so a repeat seed cannot reactivate retired or pending codes.
+    tasks = [] if facility_code == FACILITY_CODE else seed_task_definitions(
+        client, facility_id, overwrite=overwrite)
     locations = escort.seed_naac_locations(client, facility_id)
     return {
         "facility_id": facility_id,

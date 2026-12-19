@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date as Date, datetime, timedelta, timezone
 
 from ..constants import JobStatus, PlanMode, RosterStatus, SolveStatus
@@ -29,11 +29,11 @@ from ..solver import (
     build_and_solve,
     solve_pareto,
 )
-from ..solver.inputs import AgencyLimitsInput, PreferenceInput
+from ..solver.inputs import AgencyLimitsInput, DutyTask, PreferenceInput
 from ..shifttime import duty_segments, envelope, hong_kong_clock, paid_minutes
 from ..solver.timeutils import to_minutes
 from . import compliance, validation
-from ._common import assignments_for_shifts
+from ._common import assignments_for_shifts, fetch_in
 from .organisations import org_id_for
 
 _AUDIT_RANKS = {"RN", "EN", "HW"}      # slots of these ranks involve medication duty
@@ -305,6 +305,60 @@ def _prior_night_history(client, facility_id: str, period_start: Date,
     return an_counts, night_counts, staff_ids
 
 
+def _naac_duty_tasks(client, facility_id, assignments):
+    """Keep manual duties on their owners, even on slots with several people."""
+    active = {a["id"]: a for a in assignments if a.get("staff_id") and a.get("status") != "cancelled"}
+    rows = fetch_in(client, "task_assignments", "shift_assignment_id", active,
+                    filters={"facility_id": facility_id})
+    if not rows and not any(a.get("tasks") for a in active.values()):
+        return {}
+    definitions = (client.table("task_definitions").select("id,task_code,task_name")
+                   .eq("org_id", org_id_for(client, facility_id)).eq("active", True).execute().data)
+    return _group_duty_tasks(active, rows, definitions)
+
+
+def _group_duty_tasks(active, rows, definitions):
+    by_id = {d["id"]: d for d in definitions}
+    by_label = {value: d for d in definitions for value in (d["task_code"], d.get("task_name")) if value}
+    grouped = defaultdict(list)
+    linked = defaultdict(dict)
+    for row in rows:
+        linked[row["shift_assignment_id"]][row["task_label"]] = row
+    for key, assignment in active.items():
+        existing = linked[key]
+        for label in dict.fromkeys(assignment.get("tasks") or existing):
+            row = existing.get(label, {})
+            if row.get("suspended_by_leave"):
+                continue
+            task = by_id.get(row["task_id"]) if row.get("task_id") else by_label.get(label)
+            if not task or row.get("staff_id", assignment["staff_id"]) != assignment["staff_id"]:
+                raise ValueError("Review inactive or mismatched NAAC tasks before generating options")
+            grouped[assignment["shift_id"]].append(DutyTask(
+                assignment["staff_id"], task["task_code"], task["id"],
+                row.get("start_at"), row.get("end_at"), row.get("scheduled_time"),
+                row.get("escort_location"), row.get("escort_location_id"), row.get("priority") or "normal",
+            ))
+    return grouped
+
+
+def _write_duty_tasks(client, facility_id, version_id, slots, slot_to_shift, inserted):
+    owners = {(r["shift_id"], r["staff_id"]): r["id"] for r in inserted if r.get("staff_id")}
+    rows = []
+    for slot in slots:
+        for t in slot.tasks:
+            assignment_id = owners[slot_to_shift[slot.id], t.staff_id]
+            rows.append({
+                "facility_id": facility_id, "roster_version_id": version_id,
+                "shift_assignment_id": assignment_id, "staff_id": t.staff_id,
+                "task_id": t.task_id, "task_label": t.code, "start_at": t.start_at,
+                "end_at": t.end_at, "scheduled_time": t.scheduled_time,
+                "escort_location": t.escort_location, "escort_location_id": t.escort_location_id,
+                "priority": t.priority, "task_status": "pending", "source_type": "legacy_cell",
+            })
+    if rows:
+        client.table("task_assignments").insert(rows).execute()
+
+
 def _source_version(client, facility_id, period_id, source_version_id):
     if source_version_id:
         # facility_id filter matters: with the RLS-bypassing service-role client, a
@@ -495,7 +549,8 @@ def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=N
         night_types = naac_rules.AN
         cells, has_next = validation.adjacent_naac_cells(client, facility_id, period_start, period_end)
         adjacent = tuple(
-            BaselineCell(c["staff_id"], _as_date(c["date"]), c["shift_type"].upper(), c["is_working"])
+            BaselineCell(c["staff_id"], _as_date(c["date"]), c["shift_type"].upper(), c["is_working"],
+                         tuple(c.get("tasks", ())))
             for c in cells
         )
     cooldown_ranks = {
@@ -606,6 +661,7 @@ def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=N
                 )
                 for day in _days(start, end)
             )
+    duty_tasks = _naac_duty_tasks(client, facility_id, assigns) if facility_code == "NAAC" else {}
     for s in shifts:
         d = _as_date(s["date"])
         working = bool(s.get("is_working"))
@@ -620,6 +676,8 @@ def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=N
         segments = duty_segments(s)
         span = envelope(s)
         if not span:
+            if duty_tasks.get(s["id"]):
+                raise ValueError("A task-bearing shift has no valid time window")
             continue
         start, end, cross = span
         rank = s.get("required_rank")
@@ -628,6 +686,7 @@ def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=N
             id=s["id"], date=d, day_index=(d - period_start).days, shift_type=s["shift_type"],
             start_min=start, end_min=end, cross_midnight=cross,
             duration_min=paid_minutes(s), segments=segments,
+            tasks=tuple(duty_tasks.get(s["id"], ())),
             unit_id=s.get("unit_id"), required_rank=rank,
             required_count=int(s.get("required_count") or 1),
             requires_medication=rank in _AUDIT_RANKS,
@@ -1055,6 +1114,7 @@ def _writeback_version(client, request, inputs, res, definitions=None) -> str:
         assignment for assignment in res.assignments
         if assignment.slot_id in slot_to_shift
     ]
+    slot_by_id = {slot.id: slot for slot in inputs.demand}
     rows = [{
         "facility_id": request.facility_id,
         "shift_id": slot_to_shift[assignment.slot_id],
@@ -1062,6 +1122,8 @@ def _writeback_version(client, request, inputs, res, definitions=None) -> str:
         "role": assignment.role,
         "status": "assigned",
         "is_agency": assignment.is_agency,
+        **({"tasks": [t.code for t in slot_by_id[assignment.slot_id].tasks
+                      if t.staff_id == assignment.staff_id]} if inputs.naac else {}),
     } for assignment in solved_assignments]
     inserted_assignments = []
     if rows:
@@ -1073,10 +1135,13 @@ def _writeback_version(client, request, inputs, res, definitions=None) -> str:
             client.table("shift_assignments").insert(rows).execute().data
         )
 
+    if inputs.naac and any(slot.tasks for slot in inputs.demand):
+        _write_duty_tasks(client, request.facility_id, version_id, inputs.demand,
+                          slot_to_shift, inserted_assignments)
+
     # Synthetic solver fills have both a roster cell and a linked purchase/cost
     # record. Downstream KPI code can deduplicate the two using the foreign keys.
     agency_rows = []
-    slot_by_id = {slot.id: slot for slot in inputs.demand}
     for solved, inserted in zip(solved_assignments, inserted_assignments):
         if not solved.is_agency:
             continue

@@ -198,6 +198,8 @@ export interface TaskDefOut {
   id: string
   task_code: string
   task_name?: string | null
+  task_name_zh?: string | null
+  task_category?: string | null
   shift_type?: string | null
   required_rank?: string | null
   requires_audit: boolean

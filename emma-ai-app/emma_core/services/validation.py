@@ -752,6 +752,29 @@ def _matches_any(codes: set[str], patterns: Iterable[str]) -> set[str]:
     return hit
 
 
+def _assignment_tasks(snapshot: RosterSnapshot) -> dict[str, set[str]]:
+    """Use the linked definition first, then the exact legacy code."""
+    task_codes = {row["id"]: str(row.get("task_code") or "")
+                  for row in snapshot.task_definitions}
+    codes = defaultdict(set)
+    reconciled_tasks = scheduling._reconciled_task_rows(
+        task_rows=snapshot.task_assignments,
+        assignments=snapshot.assignments,
+        shifts_by_id={row["id"]: row for row in snapshot.shifts},
+        staff_by_id={row["id"]: row for row in snapshot.staff},
+        task_definitions=list(snapshot.task_definitions),
+    )
+    suspended = {(r.get("shift_assignment_id"), r.get("task_label"))
+                 for r in snapshot.task_assignments if r.get("suspended_by_leave")}
+    for task in reconciled_tasks:
+        if (task.get("shift_assignment_id"), task.get("task_label")) in suspended:
+            continue
+        code = task_codes.get(task.get("task_id")) or str(task.get("task_label") or "").strip()
+        if code:
+            codes[task.get("shift_assignment_id")].add(code)
+    return codes
+
+
 def evaluate_sequence_rules(snapshot: RosterSnapshot) -> list[dict]:
     """Consecutive-day rules: run length, and what may not sit next to what.
 
@@ -783,25 +806,11 @@ def evaluate_sequence_rules(snapshot: RosterSnapshot) -> list[dict]:
             shift_by_staff_day[staff["id"]][day].append(shift)
             assignment_shift[assignment["id"]] = (staff["id"], shift["id"], day)
 
-    task_codes = {row["id"]: str(row.get("task_code") or "").upper()
-                  for row in snapshot.task_definitions}
     tasks_by_shift: dict[tuple[str, str], set[str]] = defaultdict(set)
-    reconciled_tasks = scheduling._reconciled_task_rows(
-        task_rows=snapshot.task_assignments,
-        assignments=snapshot.assignments,
-        shifts_by_id={row["id"]: row for row in snapshot.shifts},
-        staff_by_id={row["id"]: row for row in snapshot.staff},
-        task_definitions=list(snapshot.task_definitions),
-    )
-    for task in reconciled_tasks:
-        assigned = assignment_shift.get(task.get("shift_assignment_id"))
-        if not assigned:
-            continue
-        staff_id, shift_id, day = assigned
-        code = task_codes.get(task.get("task_id")) or str(
-            task.get("task_label") or "").strip().upper()
-        if code:
-            tasks_by_shift[(staff_id, shift_id)].add(code)
+    for assignment_id, codes in _assignment_tasks(snapshot).items():
+        assigned = assignment_shift.get(assignment_id)
+        if assigned:
+            tasks_by_shift[assigned[:2]].update(code.upper() for code in codes)
 
     ranks = {row["id"]: row.get("rank") for row in snapshot.staff}
     if naac:
@@ -962,13 +971,36 @@ def _run_length_violations(staff_id, days, by_day, max_run, rule_id, severity):
 
 
 def evaluate_naac_staffing(snapshot: RosterSnapshot) -> list[dict]:
-    """Count people once across the home. The WA P2 target awaits the E decision."""
+    """Count each WA once. The E post can sit on P2 itself or on A230."""
     if snapshot.facility.get("code") != "NAAC":
         return []
     by_date = defaultdict(list)
-    for _, shift, staff in _active_assignments(snapshot, working_only=True):
+    tasks = _assignment_tasks(snapshot)
+    evening = defaultdict(set)
+    room_days = defaultdict(lambda: defaultdict(set))
+    reminders = defaultdict(list)
+    for assignment, shift, staff in _active_assignments(snapshot, working_only=True):
         if staff and not shift["shift_type"].startswith("EVENT:"):
-            by_date[_as_date(shift["date"])].append((staff["id"], staff["rank"], shift))
+            day = _as_date(shift["date"])
+            by_date[day].append((staff["id"], staff["rank"], shift))
+            for code in sorted(tasks.get(assignment["id"], ())):
+                if code == "e" and staff["rank"] == "WA" and shift["shift_type"] == "A230":
+                    evening[day].add(staff["id"])
+                if code in naac_rules.ROOM_TASKS:
+                    room_days[code][day].add(staff["rank"])
+                if code == "電" and day.weekday() not in {0, 2, 4}:
+                    reminders[day].append("電: office P duty on Monday, Wednesday or Friday")
+                if code == "Q" and day.weekday() not in {2, 5}:
+                    reminders[day].append("Q: Wednesday or Saturday")
+                if code == "假" and day.weekday() != 6:
+                    reminders[day].append("假: Sunday morning")
+
+    for code, days in sorted(room_days.items()):
+        for day, ranks in days.items():
+            if not {"WW", "WA"} <= ranks:
+                reminders[day].append(f"{code}: pair WW and WA")
+            if len(days) > 1:
+                reminders[day].append(f"{code}: once per cycle")
 
     findings = []
     calendar = _calendar_by_date(snapshot)
@@ -986,6 +1018,10 @@ def evaluate_naac_staffing(snapshot: RosterSnapshot) -> list[dict]:
                         if shift["shift_type"] in codes and (ranks is None or rank in ranks)})
 
         missing = []
+        p2 = {person for person, rank, shift in duties if rank == "WA" and shift["shift_type"] == "P2"}
+        total = len(p2) + int(bool(evening[day] - p2))
+        if total < naac_rules.WA_P2_MINIMUM:
+            missing.append(f"WA P2 {total}/{naac_rules.WA_P2_MINIMUM} (including E)")
         for label, codes, ranks, minimum in naac_rules.daily_minimums(day, holiday):
             actual = count(codes, ranks)
             if actual < minimum:
@@ -1012,10 +1048,7 @@ def evaluate_naac_staffing(snapshot: RosterSnapshot) -> list[dict]:
                 details={"source": naac_rules.VERSION, "gaps_minutes": gaps, "shortfalls": missing},
             ))
 
-        targets = []
-        wa_p2 = count({"P2"}, {"WA"})
-        if wa_p2 < naac_rules.WA_P2_TARGET:
-            targets.append(f"WA P2 {wa_p2}/{naac_rules.WA_P2_TARGET} (E counting pending)")
+        targets = list(dict.fromkeys(reminders[day]))
         if weekday:
             for label, codes in (("A", {"A7"}), ("P", {"A130", "P2"})):
                 actual = count(codes, nursing)

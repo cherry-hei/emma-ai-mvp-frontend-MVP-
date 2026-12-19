@@ -108,8 +108,23 @@ The seven bans apply to consecutive calendar days. The two A130/A230 bans
 apply only to WA. AN requires NO then O. The separate MVP supervisor rest
 rule still applies after a # duty. Published neighbours supply boundary cells.
 Migration 27 accepts the literal WA, WW, PW, UIC, WM and COOK ranks at NAAC.
-It does not convert any staff records. The WA P2 target of four is advisory
-pending E counting. N1015 rank, K10 hours and task eligibility remain open.
+It does not convert any staff records. N1015 accepts WA and WW. K10 is
+600 paid minutes for WA. The WA P2 minimum is four people including E.
+Count a P2 worker once, or credit one explicitly marked A230 e post.
+The solver keeps assigned tasks with their owners when generating options.
+
+For NAAC, load the reviewed task tab separately after provisioning. Run
+`python scripts/import_naac_tasks.py <private.xlsx>` from emma-ai-app to
+preview. The importer checks the tab digest and all 123 decisions. It
+keeps 92 literal codes, excludes 27 retired codes and leaves IP, 巡, 頌,
+參 pending. Lowercase ip and cp remain active. Usage notes are scheduling
+guidance, not new qualification grants. No workbook belongs in git.
+
+For an approved release, add `--apply-with-backup <private.json>` to
+save the previous dictionary before updating it in one transaction.
+Use `--restore <private.json>` with the same workbook to restore the
+old rows and deactivate additions. Changes to the dictionary or assigned
+tasks require review before rollback. No schema change is needed.
 
 For a different, approved template, inspect it before writing a mapping:
 

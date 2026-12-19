@@ -163,3 +163,13 @@ def test_provisional_layout_preserves_literal_codes_and_leaves_unknown_hours_bla
     assert hours["BP3"].value == '=IF(ISNUMBER(J3),J3,"")'
     assert hours["BV3"].value == '=IF(COUNT(BP3:BU3)=6,SUM(BP3:BU3),"")'
     assert workbook.properties.title == "NAAC TAHDuty PREVIEW"
+
+
+def test_dictionary_includes_confirmed_hours_and_ranks():
+    sheet = Workbook().active
+    sheet.title = "代號及時數"
+    naac_export._write_active_codes(sheet)
+    codes = {r[0]: (r[1], r[8]) for r in list(sheet.values)[1:]}
+    assert len(codes) == 87
+    assert codes["K10"] == (10, "WA")
+    assert codes["N1015"] == (9, "WA, WW")
