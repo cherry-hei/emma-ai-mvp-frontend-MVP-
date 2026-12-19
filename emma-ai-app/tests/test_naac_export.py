@@ -135,6 +135,7 @@ def test_staff_name_cannot_be_written_as_an_excel_formula(context, template):
 def test_provisional_layout_preserves_literal_codes_and_leaves_unknown_hours_blank(context, template):
     raw, mapping = template
     mapping["provisional"] = True
+    mapping.setdefault("preserve_ranges", {})["Week1"] = ["A2:A2"]
     mapping["summaries"] = []
     mapping["recorded_hours"] = {
         "sheet": "Summary1", "staff_rows": [3], "week_start_columns": [3, 12, 21, 30, 39, 48],
@@ -154,6 +155,7 @@ def test_provisional_layout_preserves_literal_codes_and_leaves_unknown_hours_bla
     assert week["D3"].value == "=literal shift" and week["D3"].data_type == "s"
     assert week["M3"].value == ">1"
     assert week["T3"].value == "肌"
+    assert "IP, 巡, 頌, 參" in week["A2"].value
     assert week["D1"].value == "日" and week["E1"].value == "一"
     assert week["D2"].number_format == 'm"月"d"日"'
     hours = workbook["Summary1"]

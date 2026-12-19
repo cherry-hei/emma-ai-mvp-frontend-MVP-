@@ -349,8 +349,8 @@ def render(context: dict, template: bytes, mapping: dict) -> bytes:
     for week_index, plan in enumerate(weeks):
         sheet = workbook[plan["sheet"]]
         if provisional and "task_columns" in plan and (2, 1) in preserve[sheet.title]:
-            _literal(sheet["A2"], "只顯示現有更表記錄。工作代號待 NAAC 確認。"
-                     if "週" in sheet.title else "Roster records only. Task codes pending NAAC confirmation.")
+            _literal(sheet["A2"], "只顯示現有更表記錄。待確認工作代號：IP、巡、頌、參。"
+                     if "週" in sheet.title else "Roster records only. Pending task codes: IP, 巡, 頌, 參.")
         rows = plan.get("staff_rows") or []
         columns = plan.get("day_columns") or []
         weekdays = plan.get("weekday_labels", ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"))

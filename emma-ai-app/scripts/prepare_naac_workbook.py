@@ -105,10 +105,10 @@ def prepare(source_bytes: bytes, confirmation_bytes: bytes) -> tuple[bytes, dict
 
     plans = []
     week_labels = {
-        "A1": "更表預覽", "A2": "只顯示現有更表記錄。工作代號待 NAAC 確認。",
+        "A1": "更表預覽", "A2": "只顯示現有更表記錄。待確認工作代號：IP、巡、頌、參。",
         "A16": "職位", "B15": "日期", "B16": "姓名",
     } if original else {
-        "A1": "TAHDuty preview", "A2": "Roster records only. Task codes pending NAAC confirmation.",
+        "A1": "TAHDuty preview", "A2": "Roster records only. Pending task codes: IP, 巡, 頌, 參.",
         "A15": "Rank", "B15": "Date", "B16": "Name",
     }
     for layout in WEEKS:
