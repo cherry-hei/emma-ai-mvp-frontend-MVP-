@@ -198,6 +198,7 @@ def audit_rows(monkeypatch):
 def ctx():
     return SimpleNamespace(
         client=_NullClient(),
+        role="OWNER",
         facility_id="fac1",
         profile_id="p1",
         profile=Profile(id="p1", facility_id="fac1", email="boss@naac.example",

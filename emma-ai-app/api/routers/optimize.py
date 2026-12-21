@@ -13,7 +13,8 @@ import uuid
 from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from pydantic import BaseModel
 
-from api.deps import AuthCtx, api_error, get_ctx
+from api.deps import AuthCtx, api_error, get_ctx, require_read
+from emma_core.permissions import Feature
 from emma_core.constants import PUBLISH_THRESHOLD, JobStatus
 from emma_core.db import get_service_client
 from emma_core.models import (
@@ -23,7 +24,7 @@ from emma_core.models import (
 from emma_core.services import optimize as opt
 from emma_core.services import validation as validation_svc
 
-router = APIRouter(tags=["optimize"])
+router = APIRouter(tags=["optimize"], dependencies=[Depends(require_read(Feature.ROSTER_VIEW))])
 VALIDATION_WRITE_ROLES = {"superintendent", "admin", "scheduler"}
 OPTIMIZE_WRITE_ROLES = {"superintendent", "admin", "scheduler"}
 

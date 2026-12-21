@@ -5,9 +5,9 @@ from datetime import date as Date
 
 from fastapi import APIRouter, Depends, Query, Response
 
-from api.deps import AuthCtx, api_error, get_ctx
+from api.deps import AuthCtx, api_error, get_ctx, require_read, require_write
 from emma_core.constants import PUBLISH_THRESHOLD
-from emma_core.permissions import SystemRole
+from emma_core.permissions import Feature, SystemRole
 from emma_core.db import get_service_client
 from emma_core.models import (
     CellWriteRequest, PeriodCreateRequest, PeriodOut, RosterGrid, ShiftDef,
@@ -20,11 +20,12 @@ from emma_core.services import scheduling as scheduling_svc
 from emma_core.services import validation as validation_svc
 
 router = APIRouter(tags=["roster"])
-WRITE_ROLES = {"superintendent", "admin", "scheduler"}
+_require_view = require_read(Feature.ROSTER_VIEW)
+_require_publish = require_write(Feature.ROSTER_PUBLISH)
 
 
 def _require_write_role(ctx: AuthCtx) -> None:
-    if str(ctx.profile.role) not in WRITE_ROLES:
+    if ctx.role not in {SystemRole.OWNER, SystemRole.SCHEDULER, SystemRole.ADMIN_CLERK}:
         raise api_error(
             403,
             "forbidden",
@@ -52,6 +53,7 @@ def list_periods(ctx: AuthCtx = Depends(get_ctx)):
 
 @router.post("/roster-periods", status_code=201)
 def create_period(body: PeriodCreateRequest, ctx: AuthCtx = Depends(get_ctx)):
+    _require_write_role(ctx)
     period, version = svc.create_period(
         ctx.client, facility_id=ctx.facility_id,
         period_start=body.period_start, period_end=body.period_end,
@@ -70,6 +72,7 @@ def create_period(body: PeriodCreateRequest, ctx: AuthCtx = Depends(get_ctx)):
 @router.get("/roster-versions", response_model=list[VersionOut])
 def list_versions(period_id: str | None = Query(default=None),
                   ctx: AuthCtx = Depends(get_ctx)):
+    _require_view(ctx)
     return svc.list_versions(ctx.client, ctx.facility_id, period_id)
 
 
@@ -79,6 +82,7 @@ def get_roster(period_id: str,
                version_id: str | None = Query(default=None),
                version_type: str | None = Query(default="manual"),
                ctx: AuthCtx = Depends(get_ctx)):
+    _require_view(ctx)
     # A specific version_id overrides the version_type default.
     return svc.get_roster_grid(
         ctx.client, ctx.facility_id, period_id,
@@ -108,6 +112,7 @@ def _cell_ref(body: CellWriteRequest) -> dict:
 
 
 def _upsert_cell(body: CellWriteRequest, ctx: AuthCtx, *, action: str):
+    _require_write_role(ctx)
     defs = {d.shift_type: d for d in svc.get_shift_defs(ctx.client, ctx.facility_id)}
     sd = defs.get(body.shift_type)
     if not sd:
@@ -151,6 +156,7 @@ def edit_shift(body: CellWriteRequest, ctx: AuthCtx = Depends(get_ctx)):
 @router.delete("/shifts", status_code=204)
 def delete_shift(roster_version_id: str = Query(...), staff_id: str = Query(...),
                  date: Date = Query(...), ctx: AuthCtx = Depends(get_ctx)):
+    _require_write_role(ctx)
     svc.clear_cell(ctx.client, facility_id=ctx.facility_id,
                    roster_version_id=roster_version_id, staff_id=staff_id,
                    date=date, changed_by=ctx.profile_id)
@@ -164,6 +170,7 @@ def delete_shift(roster_version_id: str = Query(...), staff_id: str = Query(...)
 # ── publish workflow ────────────────────────────────────────────────────────
 @router.post("/rosters/{version_id}/save-draft")
 def save_draft(version_id: str, ctx: AuthCtx = Depends(get_ctx)):
+    _require_write_role(ctx)
     svc.save_draft(ctx.client, facility_id=ctx.facility_id,
                    roster_version_id=version_id, created_by=ctx.profile_id)
     return {"ok": True}
@@ -171,7 +178,7 @@ def save_draft(version_id: str, ctx: AuthCtx = Depends(get_ctx)):
 
 @router.post("/rosters/{version_id}/publish")
 def publish(version_id: str, ctx: AuthCtx = Depends(get_ctx)):
-    _require_write_role(ctx)
+    _require_publish(ctx)
     if not (
         ctx.client.table("roster_versions").select("id")
         .eq("facility_id", ctx.facility_id)

@@ -21,7 +21,7 @@ from .. import naac_rules
 from ..constants import can_cover_rank
 from ..shifttime import duty_segments, envelope, paid_minutes, to_minutes
 from . import compliance, scheduling
-from ._common import assignments_for_shifts, version_rows
+from ._common import assignments_for_shifts, check_revision, version_rows
 from .organisations import org_id_for
 
 
@@ -2178,7 +2178,7 @@ def load_snapshot(client, facility_id: str, roster_version_id: str) -> RosterSna
         .data
     )
     facility = facilities[0] if facilities else {"id": facility_id}
-    shifts = version_rows(client, facility_id, roster_version_id)
+    shifts = version_rows(client, facility_id, roster_version_id, version=version)
     assignments = []
     if shifts:
         assignments = assignments_for_shifts(
@@ -2205,7 +2205,7 @@ def load_snapshot(client, facility_id: str, roster_version_id: str) -> RosterSna
         .execute()
         .data
     )
-    task_assignments = version_rows(client, facility_id, roster_version_id, table="task_assignments")
+    task_assignments = version_rows(client, facility_id, roster_version_id, table="task_assignments", version=version)
     task_assignments = [row for row in task_assignments if not row.get("suspended_by_leave")]
     staff_qualifications = []
     if staff:
@@ -2323,6 +2323,7 @@ def load_snapshot(client, facility_id: str, roster_version_id: str) -> RosterSna
     adjacent, has_next = (), False
     if facility.get("code") == "NAAC":
         adjacent, has_next = adjacent_naac_cells(client, facility_id, period_start, period_end)
+    check_revision(client, facility_id, version)
     return RosterSnapshot(
         facility_id=facility_id,
         roster_version_id=roster_version_id,

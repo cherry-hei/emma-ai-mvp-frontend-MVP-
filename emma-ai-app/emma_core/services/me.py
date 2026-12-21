@@ -159,7 +159,7 @@ def summary(client, facility_id: str, staff_id: str) -> dict:
     period = resolve_period(client, facility_id, None)
     if period:
         version = operative_version(client, facility_id, period["id"])
-        if version:
+        if version and version.get("status") == "published":
             checks = compute_ratios(client, facility_id, today,
                                     roster_version_id=version["id"])
             if checks:
@@ -231,7 +231,8 @@ def my_leave(client, facility_id: str, staff_id: str) -> list[dict]:
 
 def colleagues_on(client, facility_id: str, on: Date) -> list[dict]:
     """Who else is on duty on the selected date."""
-    shifts = [s for s in operative_shifts(client, facility_id, on, on) if s["is_working"]]
+    shifts = [s for s in operative_shifts(client, facility_id, on, on, published_only=True)
+              if s["is_working"]]
     if not shifts:
         return []
     by_id = {s["id"]: s for s in shifts}

@@ -473,7 +473,7 @@ def test_retired_shift_cannot_be_assigned_through_api(monkeypatch):
         ShiftDef(id="retired", shift_type="B830", available_for_assignment=False)])
     with pytest.raises(HTTPException) as error:
         router._upsert_cell(SimpleNamespace(shift_type="B830"),
-                            SimpleNamespace(client=None, facility_id="naac"), action="create")
+                            SimpleNamespace(client=None, facility_id="naac", role="OWNER"), action="create")
     assert error.value.status_code == 422
 
 

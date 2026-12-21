@@ -1,5 +1,6 @@
 """Release checks must block unverifiable targets and keep credentials/records private."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -64,7 +65,7 @@ def test_bedrock_plan_uses_only_target_scoped_policies_and_keeps_release_gated()
     assert "arn:aws:bedrock:*::foundation-model/moonshotai.kimi-k3.1" in resources
     assert f"arn:aws:bedrock:ap-southeast-1:123456789012:inference-profile/{model}" in resources
     assert not any(value.endswith("/*") for value in resources)
-    assert plan["local_migrations"][-1]["file"].startswith("20261221000028")
+    assert plan["local_migrations"][-1]["file"].startswith("20261221000029")
 
 
 def test_aws_inspection_refuses_a_different_account_before_reading_other_services():
@@ -101,3 +102,18 @@ def test_runtime_inspection_redacts_unapproved_environment_values_and_never_trea
     assert plan["aws_inspection"]["runtime_role_exists"]
     assert not plan["aws_inspection"]["runtime_policy_effectiveness_verified"]
     assert any("does not use the proposed runtime role" in value for value in plan["blockers"])
+
+
+def test_owner_only_publishing_preserves_validation_and_locking():
+    directory = Path(__file__).resolve().parents[1] / "supabase" / "migrations"
+
+    def body(name):
+        sql = (directory / name).read_text(encoding="utf8")
+        return sql.split("function public.publish_roster_version(", 1)[1].split("$$;", 1)[0]
+
+    original = body("20260729000010_phase5_compliance_engine.sql")
+    tightened = body("20261221000029_roster_visibility.sql")
+    expected = original.replace("if p_created_by is not null and not exists", "if p_created_by is null or not exists")
+    expected = expected.replace("up.role in ('superintendent', 'admin', 'scheduler')", "up.role in ('superintendent', 'OWNER')")
+    expected = expected.replace("publishing profile does not belong to this facility", "only the facility owner may publish")
+    assert tightened == expected

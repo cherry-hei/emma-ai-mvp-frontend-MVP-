@@ -105,7 +105,8 @@ def test_validation_rejects_unknown_version_before_service_escalation(
     assert not called
 
 
-def test_publish_uses_one_service_client_after_rls_authorization(monkeypatch):
+@pytest.mark.parametrize("role", ["superintendent", "OWNER"])
+def test_publish_uses_one_service_client_after_rls_authorization(monkeypatch, role):
     user_client = build_store()
     service_client = object()
     validation_clients: list[object] = []
@@ -135,7 +136,7 @@ def test_publish_uses_one_service_client_after_rls_authorization(monkeypatch):
         lambda client, **_kwargs: publication_clients.append(client),
     )
 
-    result = roster_router.publish("mv1", _ctx(user_client))
+    result = roster_router.publish("mv1", _ctx(user_client, role=role))
 
     assert result["status"] == "published"
     assert validation_clients == [service_client]
@@ -238,3 +239,10 @@ def test_leave_create_authorizes_target_then_uses_service_client(monkeypatch):
 
     assert result["status"] == "pending"
     assert calls == [(service_client, "cw1")]
+
+
+@pytest.mark.parametrize("role", ["admin", "scheduler", "staff", "FRONTLINE", "ADMIN_CLERK", "SCHEDULER"])
+def test_only_owner_can_publish(role):
+    with pytest.raises(HTTPException) as exc:
+        roster_router.publish("mv1", _ctx(None, role=role))
+    assert exc.value.status_code == 403

@@ -122,7 +122,8 @@ def operative_version(client, facility_id: str, period_id: str) -> dict | None:
     published = [v for v in rows if v.get("status") == "published"]
     if published:
         return published[0]
-    manual = [v for v in rows if v.get("version_type") == "manual"]
+    manual = [v for v in rows if v.get("version_type") == "manual"
+              and v.get("status", "draft") == "draft"]
     return manual[0] if manual else None
 
 
@@ -134,55 +135,89 @@ def operative_version(client, facility_id: str, period_id: str) -> dict | None:
 IN_CHUNK = 120
 
 
+def _revision(client, facility_id, version_id):
+    rows = (client.table("roster_versions").select("id,content_updated_at,status")
+            .eq("facility_id", facility_id).eq("id", version_id).execute().data)
+    return rows[0] if rows else None
+
+
+def check_revision(client, facility_id, version):
+    current = _revision(client, facility_id, version["id"])
+    if not current or any(current.get(k) != version.get(k) for k in ("content_updated_at", "status")):
+        raise RosterReadConflict("Roster changed during read. Please reload.")
+
+
 def version_rows(client, facility_id: str, version_id: str, *, table="shifts",
-                 select="*", start=None, end=None, working_only=False) -> list[dict]:
-    """Read a whole version even when a 42-day grid exceeds the API row cap."""
-    rows = []
-    total = None
-    while True:
-        query = (client.table(table).select(select, count="exact")
-                 .eq("facility_id", facility_id).eq("roster_version_id", version_id))
-        if start is not None:
-            query = query.gte("date", str(start))
-        if end is not None:
-            query = query.lte("date", str(end))
-        if working_only:
-            query = query.eq("is_working", True)
-        if rows:
-            query = query.gt("id", rows[-1]["id"])
-        page = query.order("id").limit(500).execute()
-        if total is None:
-            total = page.count
-        if page.count is None or len(rows) + page.count != total:
-            raise RosterReadConflict("Roster size changed during read. Please reload.")
-        if len(page.data) > page.count or (not page.data and len(rows) < total):
-            raise RosterReadConflict("Incomplete roster response. Please reload.")
-        rows.extend(page.data)
-        if len(rows) == total:
-            return rows
+                 select="*", start=None, end=None, working_only=False, version=None) -> list[dict]:
+    """Read a complete version or reject a concurrent edit across pages."""
+    before = dict(version or _revision(client, facility_id, version_id) or {})
+
+    def read_pages():
+        rows = []
+        total = None
+        while True:
+            query = (client.table(table).select(select, count="exact")
+                     .eq("facility_id", facility_id).eq("roster_version_id", version_id))
+            if start is not None:
+                query = query.gte("date", str(start))
+            if end is not None:
+                query = query.lte("date", str(end))
+            if working_only:
+                query = query.eq("is_working", True)
+            if rows:
+                query = query.gt("id", rows[-1]["id"])
+            page = query.order("id").limit(500).execute()
+            if total is None:
+                total = page.count
+            if page.count is None or len(rows) + page.count != total:
+                raise RosterReadConflict("Roster size changed during read. Please reload.")
+            if len(page.data) > page.count or (not page.data and len(rows) < total):
+                raise RosterReadConflict("Incomplete roster response. Please reload.")
+            multiple = bool(rows)
+            rows.extend(page.data)
+            if len(rows) == total:
+                return rows, multiple
+
+    rows, multiple = read_pages()
+    if multiple:
+        if not before or not before.get("content_updated_at"):
+            raise RosterReadConflict("Cannot verify the roster revision. Please reload.")
+        # Task completion does not advance the shift content timestamp.
+        if table == "task_assignments" and rows != read_pages()[0]:
+            raise RosterReadConflict("Tasks changed during read. Please reload.")
+        check_revision(client, facility_id, before)
+    return rows
 
 
-def operative_shifts(client, facility_id, start, end):
-    """Read only the requested days, including a window across two cycles."""
+def operative_shifts(client, facility_id, start, end, *, published_only=False):
+    """Prefer published rosters and reject ambiguous dates within the same priority."""
     periods = (client.table("roster_periods").select("id,period_start,period_end")
                .eq("facility_id", facility_id)
                .lte("period_start", str(end)).gte("period_end", str(start))
                .execute().data)
-    shifts = []
-    windows = []
+    by_day = {}
     for period in periods:
         version = operative_version(client, facility_id, period["id"])
         if not version:
             continue
+        published = version.get("status") == "published"
+        if published_only and not published:
+            continue
         first = max(start, as_date(period["period_start"]))
         last = min(end, as_date(period["period_end"]))
-        rows = version_rows(client, facility_id, version["id"], start=first, end=last)
-        if not rows:
-            continue
-        if any(first <= hi and last >= lo for lo, hi in windows):
-            raise RosterReadConflict("Overlapping roster periods. Confirm the active cycle.")
-        windows.append((first, last))
-        shifts.extend(rows)
+        rows = version_rows(client, facility_id, version["id"], start=first, end=last,
+                            version=version)
+        for row in rows:
+            day = iso(row["date"])
+            sources = by_day.setdefault(day, {})
+            sources.setdefault((published, version["id"]), []).append(row)
+    shifts = []
+    for day, sources in sorted(by_day.items()):
+        published = [rows for (live, _), rows in sources.items() if live]
+        candidates = published or list(sources.values())
+        if len(candidates) != 1:
+            raise RosterReadConflict(f"Overlapping roster periods on {day}. Confirm the active cycle.")
+        shifts.extend(candidates[0])
     return shifts
 
 

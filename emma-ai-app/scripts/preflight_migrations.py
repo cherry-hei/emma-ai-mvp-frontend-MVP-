@@ -24,6 +24,36 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 # when it would succeed but do something worth seeing first.
 CHECKS: list[tuple[str, str, str, str]] = [
     (
+        "Anonymous execute grant to revoke in migration 29", "29", "warn",
+        """
+        select 1 where has_function_privilege('anon', 'public.publish_roster_version(uuid,uuid,uuid)', 'execute')
+        """,
+    ),
+    (
+        "Roster visibility requires facility RLS", "29", "block",
+        """
+        select t from (values ('shifts'), ('shift_assignments'), ('roster_periods')) targets(t)
+        where not exists (
+            select from pg_class c join pg_policy p on p.polrelid = c.oid
+            where c.oid = to_regclass('public.' || t) and c.relrowsecurity
+              and p.polname = t || '_tenant' and p.polpermissive
+              and pg_get_expr(p.polqual, p.polrelid) like '%current_facility_id()%'
+              and pg_get_expr(p.polwithcheck, p.polrelid) like '%current_facility_id()%'
+        )
+        """,
+    ),
+    (
+        "Publishing requires the service role and version tracking", "29", "block",
+        """
+        select 1 where has_function_privilege('authenticated', 'public.publish_roster_version(uuid,uuid,uuid)', 'execute')
+        or not has_function_privilege('service_role', 'public.publish_roster_version(uuid,uuid,uuid)', 'execute')
+        or (select count(*) from pg_trigger
+            where tgrelid in ('public.shifts'::regclass, 'public.shift_assignments'::regclass)
+              and tgfoid = 'public.touch_roster_version_content()'::regprocedure
+              and tgenabled in ('O', 'A')) <> 2
+        """,
+    ),
+    (
         "New NAAC staff ranks used outside NAAC", "27", "block",
         """
         select distinct s.facility_id from public.staff s

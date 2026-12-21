@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from . import audit
 from ..constants import AssignmentStatus, OverrideAction, PublishEvent, RosterStatus
 from ..models import RosterCell, RosterGrid, RosterRow, ShiftDef, StaffLite
-from ._common import as_date, assignments_for_shifts, version_rows
+from ._common import as_date, assignments_for_shifts, check_revision, version_rows
 from .organisations import org_id_for
 
 
@@ -71,13 +71,14 @@ def get_roster_grid(client, facility_id: str, period_id: str | None = None, *,
         period = p[0] if p else None
 
     # SQL: select * from shifts where roster_version_id = :version_id
-    shifts = version_rows(client, facility_id, ver["id"])
+    shifts = version_rows(client, facility_id, ver["id"], version=ver)
     shift_by_id = {s["id"]: s for s in shifts}
     shift_ids = list(shift_by_id)
 
     assigns = []
     if shift_ids:
         assigns = assignments_for_shifts(client, shift_ids)
+    check_revision(client, facility_id, ver)
 
     # SQL: select s.*, jsonb_build_object('name', u.name) as unit
     #      from staff s

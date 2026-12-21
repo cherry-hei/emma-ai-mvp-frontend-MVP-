@@ -28,6 +28,7 @@ from ._common import (
     iso,
     operative_version,
     resolve_period,
+    check_revision,
     version_rows,
 )
 
@@ -67,7 +68,7 @@ def load_context(
         version = operative_version(client, facility_id, period_id)
     if not version:
         raise ValueError("roster version not found")
-    shifts = version_rows(client, facility_id, version["id"])
+    shifts = version_rows(client, facility_id, version["id"], version=version)
     assignments = [
         a
         for a in assignments_for_shifts(
@@ -96,6 +97,7 @@ def load_context(
         .execute()
         .data
     )
+    check_revision(client, facility_id, version)
     return {
         "facility": home[0],
         "period": period,

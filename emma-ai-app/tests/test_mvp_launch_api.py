@@ -29,6 +29,9 @@ def test_staff_cannot_query_compliance_suggestions_or_download_exports():
     app.dependency_overrides[get_ctx] = lambda: ctx
     try:
         with TestClient(app) as client:
+            assert client.get("/rosters/test").status_code == 403
+            assert client.get("/roster-versions").status_code == 403
+            assert client.post("/validate-roster", json={"roster_version_id": "test"}).status_code == 403
             assert (
                 client.post(
                     "/ai/compliance-qa", json={"question": "staffing ratio"}
@@ -78,6 +81,7 @@ def test_a_manager_cannot_enable_external_ai_for_an_unlisted_tenant(monkeypatch)
 
 def test_large_roster_is_complete_and_scoped(monkeypatch):
     db = FakeSupabase()
+    db.data["roster_versions"] = [dict(id="v", facility_id="f", content_updated_at="initial")]
     cells = [{"id": i, "facility_id": "f", "roster_version_id": "v"} for i in range(43 * 42)]
     db.data["shifts"] = list(reversed(cells)) + [
         dict(cells[0], facility_id="other"), dict(cells[0], roster_version_id="draft"),
@@ -87,9 +91,19 @@ def test_large_roster_is_complete_and_scoped(monkeypatch):
     query = type(db.table("shifts"))
     execute = query.execute
 
+    def edit_first_page(self):
+        result = execute(self)
+        if self._t == "shifts" and result.data[0]["id"] >= 500:
+            db.data["roster_versions"][0]["content_updated_at"] = "changed"
+        return result
+
+    monkeypatch.setattr(query, "execute", edit_first_page)
+    with pytest.raises(RosterReadConflict, match="changed"):
+        version_rows(db, "f", "v")
+
     def drop_tail(self):
         result = execute(self)
-        if result.data[0]["id"] >= 500:
+        if self._t == "shifts" and result.data[0]["id"] >= 500:
             result.data = []
         return result
 
@@ -124,6 +138,11 @@ def test_staff_week_uses_each_cycles_operative_version():
 
     assert [day["shift_type"] for day in read()["days"]] == ["A7", "P2"]
     db.data["roster_periods"][1]["period_start"] = "2026-12-31"
+    assert [day["shift_type"] for day in read()["days"]] == ["A7", "P2"]
+    assert me.colleagues_on(db, "f", date(2027, 1, 1)) == []
+    db.data["shifts"].append(dict(db.data["shifts"][-1], id="overlap", date="2026-12-31"))
+    assert read()["days"][0]["shift_type"] == "A7"
+    db.data["roster_versions"][-1]["status"] = "published"
     with pytest.raises(RosterReadConflict, match="Overlapping"):
         read()
 

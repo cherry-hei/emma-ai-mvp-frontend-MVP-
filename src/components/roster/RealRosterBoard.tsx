@@ -9,6 +9,8 @@ import type {
   OptionScoreOut, PeriodOut, RosterCell, RosterGrid, RosterOption,
   ShiftDef, TaskDefOut, ValidationOut, VersionOut,
 } from '@/lib/apiTypes'
+import { useAuth } from '@/components/layout/AuthContext'
+import { canWrite } from '@/lib/permissions'
 import { useLang } from '@/components/layout/LanguageContext'
 import { CreateShiftModal } from '@/components/modals/CreateShiftModal'
 import { moveRosterViewAnchor, datesForRosterView, exactPaidMinutes, formatExactMinutes, type RosterViewMode } from '@/lib/roster-ui'
@@ -117,6 +119,8 @@ function groupRatios(items: NonNullable<ValidationOut['ratio_checks']>): RatioGr
 }
 
 export function RealRosterBoard() {
+  const { user } = useAuth()
+  const canPublish = canWrite(user?.role, 'roster.publish')
   const { lang } = useLang()
   const isZH = lang === 'zh'
 
@@ -455,7 +459,7 @@ export function RealRosterBoard() {
   }
 
   async function handlePublish() {
-    if (!activeVersionId) return
+    if (!canPublish || !activeVersionId) return
     if (!validation || blockingCount > 0) {
       setRuleReviewOpen(true)
       return
@@ -491,6 +495,7 @@ export function RealRosterBoard() {
   }
 
   async function handlePublishOption(vid: string) {
+    if (!canPublish) return
     setPublishingId(vid); setPublishError('')
     try {
       await api.publish(vid)
@@ -678,12 +683,12 @@ export function RealRosterBoard() {
               className="text-xs px-3 py-1.5 border border-gray-200 rounded-lg hover:bg-gray-50 disabled:opacity-50">
               {busy === 'save' ? '…' : T.saveDraft}
             </button>
-            <button onClick={handlePublish} disabled={!activeVersionId || busy === 'publish'}
+            {canPublish && <button onClick={handlePublish} disabled={!activeVersionId || busy === 'publish'}
               title={blockingCount > 0 ? (isZH ? '先檢視及處理blocking rules' : 'Review and resolve blocking rules first') : undefined}
               className="text-xs px-3 py-1.5 rounded-lg text-white font-semibold disabled:opacity-50"
               style={{ background: blockingCount > 0 ? '#475569' : PINK }}>
               {busy === 'publish' ? '…' : blockingCount > 0 ? (isZH ? '發佈前檢視規則' : 'Review rules before publishing') : T.publish}
-            </button>
+            </button>}
             <button onClick={() => setShowSaveList((v) => !v)}
               className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 bg-white text-gray-700 font-semibold hover:bg-gray-50">
               {T.saveList} ({pendingLog.length})
@@ -1051,7 +1056,7 @@ export function RealRosterBoard() {
           options={aiOptions} loading={aiLoading} status={aiStatus} error={aiError}
           publishError={publishError} periodLabel={periodLabel} isZH={isZH}
           publishingId={publishingId} publishedIds={publishedIds}
-          onPublish={handlePublishOption} onClose={() => setAiOpen(false)}
+          onPublish={canPublish ? handlePublishOption : undefined} onClose={() => setAiOpen(false)}
         />
       )}
 
