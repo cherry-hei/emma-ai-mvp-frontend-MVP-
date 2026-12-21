@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from '@/components/layout/AuthContext'
 import { api } from '@/lib/api'
-import type { AiStatus, ComplianceQaAnswer, Unit } from '@/lib/apiTypes'
+import type { AiStatus, ComplianceQaAnswer, PeriodOut, Unit, VersionOut } from '@/lib/apiTypes'
 
 const PINK = '#E8187A'
 
@@ -22,7 +22,7 @@ function valueSummary(value: unknown): string {
   return String(value)
 }
 
-export default function ComplianceQaPanel({ isZH, date, rosterVersionId, initialQuestion = '' }: {
+export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersionId: initialVersion, initialQuestion = '' }: {
   isZH: boolean
   date: string
   rosterVersionId: string
@@ -31,11 +31,20 @@ export default function ComplianceQaPanel({ isZH, date, rosterVersionId, initial
   const { user } = useAuth()
   const scope = user ? `${user.userId}:${user.facilityId ?? ''}:${user.role ?? ''}` : ''
   const [status, setStatus] = useState<AiStatus | null>(null)
+  const [statusFailed, setStatusFailed] = useState(false)
+  const [rosters, setRosters] = useState<{ version: VersionOut; period: PeriodOut }[]>([])
+  const [rosterError, setRosterError] = useState(false)
+  const [rosterVersionId, setRosterVersionId] = useState(initialVersion)
+  const [selectedDate, setDate] = useState<string | null>(null)
+  const period = rosters.find(row => row.version.id === rosterVersionId)?.period
+  const date = selectedDate ?? (initialDate || period?.period_start || '')
+  const modelAvailable = status?.bedrock_enabled === true || status?.providers?.includes('vertex') === true
+  const configuredModel = status?.model_id === 'global.moonshotai.kimi-k3' ? 'Kimi K3' : status?.model_id || 'AI'
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState<ComplianceQaAnswer | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [explain, setExplain] = useState(true)
+  const [explain, setExplain] = useState(false)
   const [check, setCheck] = useState('')
   const [units, setUnits] = useState<Unit[]>([])
   const [unitId, setUnitId] = useState('')
@@ -45,13 +54,27 @@ export default function ComplianceQaPanel({ isZH, date, rosterVersionId, initial
   const requests = useRef(0)
 
   useEffect(() => {
-    setStatus(null); setUnits([]); setUnitId(''); setQuestion(''); setCheck('')
+    setStatus(null); setStatusFailed(false); setUnits([]); setUnitId(''); setQuestion(''); setCheck('')
+    setRosters([]); setRosterError(false); setExplain(false)
     if (!scope) return
     let live = true
-    api.aiStatus().then(value => { if (live) setStatus(value) }).catch(() => { if (live) setStatus(null) })
+    api.aiStatus().then(value => { if (live) setStatus(value) }).catch(() => { if (live) setStatusFailed(true) })
+    Promise.all([api.rosterPeriods(), api.rosterVersions()]).then(([periods, versions]) => {
+      if (!live) return
+      const byId = new Map(periods.map(p => [p.id, p]))
+      setRosters(versions.flatMap(version => {
+        const period = byId.get(version.period_id || '')
+        return period ? [{ version, period }] : []
+      }))
+    }).catch(() => { if (live) setRosterError(true) })
     api.units().then(value => { if (live) setUnits(value) }).catch(() => { if (live) setUnits([]) })
     return () => { live = false }
   }, [scope])
+
+  useEffect(() => {
+    setDate(null)
+    setRosterVersionId(initialVersion)
+  }, [initialDate, initialVersion])
 
   useEffect(() => {
     requests.current += 1
@@ -64,17 +87,14 @@ export default function ComplianceQaPanel({ isZH, date, rosterVersionId, initial
     if (initialQuestion) setQuestion(initialQuestion)
   }, [initialQuestion])
 
-  const prompts = isZH ? [
-    `我哋喺${date || '今日'}嘅人手比例合規嗎？`,
-    `我哋喺${date || '今日'}有幾多分鐘違反人手要求？`,
-    '現時有冇員工證書即將到期？',
-    '目前選擇嘅更表有冇hard violations？',
-  ] : [
-    `Does staffing meet every ratio on ${date || 'today'}?`,
-    `How many breach minutes are there on ${date || 'today'}?`,
-    'Are any staff certificates expiring?',
-    'Does the selected roster have any hard violations?',
+  const prompts = [
+    ['staffing_ratio', isZH ? `我哋喺${date}嘅人手比例合規嗎？` : `Does staffing meet every ratio on ${date}?`],
+    ['breach_minutes', isZH ? `我哋喺${date}有幾多分鐘違反人手要求？` : `How many breach minutes are there on ${date}?`],
+    ['thresholds', isZH ? '現時有冇員工證書即將到期？' : 'Are any staff certificates expiring?'],
+    ['roster_validation', isZH ? '目前選擇嘅更表有冇違反硬性規則？' : 'Does the selected roster have any hard violations?'],
   ]
+  const invalidDate = !date || !!period && (date < period.period_start || date > period.period_end)
+  const canAsk = !!scope && !busy && !invalidDate && (!rosterVersionId || !!period)
 
   const factRows = useMemo(() => answer ? Object.entries(answer.facts || {}) : [], [answer])
   const verdictLabel = (value: string) => {
@@ -83,9 +103,9 @@ export default function ComplianceQaPanel({ isZH, date, rosterVersionId, initial
     return (isZH ? zh : en)[value] || value
   }
 
-  async function submit(nextQuestion?: string) {
+  async function submit(nextQuestion?: string, intent = check) {
     const text = (nextQuestion ?? question).trim()
-    if (!scope || !text) return
+    if (!canAsk || !text) return
     const request = ++requests.current
     const current = () => request === requests.current && context === activeContext.current
     setQuestion(text)
@@ -97,8 +117,8 @@ export default function ComplianceQaPanel({ isZH, date, rosterVersionId, initial
         question: text,
         date: date || undefined,
         roster_version_id: rosterVersionId || undefined,
-        explain,
-        intent: check || undefined,
+        explain: modelAvailable && explain,
+        intent: intent || undefined,
         unit_id: unitId || undefined,
       })
       if (current()) setAnswer(result)
@@ -120,13 +140,43 @@ export default function ComplianceQaPanel({ isZH, date, rosterVersionId, initial
             </p>
           </div>
           <span className="rounded-full border border-gray-200 bg-gray-50 px-2.5 py-1 text-[9px] font-semibold text-gray-600">
-            {status?.providers?.length ? status.providers.join(' → ') : (isZH ? 'deterministic模式' : 'Deterministic mode')}
+            {statusFailed ? (isZH ? '無法取得 AI 狀態' : 'AI status unavailable')
+              : !status ? (isZH ? '檢查 AI 設定中' : 'Checking AI settings')
+              : modelAvailable ? (isZH ? `已設定 ${configuredModel}` : `${configuredModel} configured`)
+              : (isZH ? '只用規則檢查' : 'Rules only')}
           </span>
         </div>
 
+        <div className="mt-4 grid gap-3 text-xs sm:grid-cols-[1fr_auto]">
+          <label className="grid min-w-0 gap-1">
+            {isZH ? '更表版本' : 'Roster version'}
+            <select className="min-w-0 rounded-lg border border-gray-200 p-2" value={rosterVersionId}
+              onChange={event => {
+                const next = rosters.find(row => row.version.id === event.target.value)
+                setRosterVersionId(event.target.value)
+                setDate(next?.period.period_start || initialDate)
+                setQuestion('')
+              }}>
+              <option value="">{isZH ? '未選擇更表' : 'No roster selected'}</option>
+              {rosterVersionId && !period && <option value={rosterVersionId}>{isZH ? '未能核實版本' : 'Version unverified'}</option>}
+              {rosters.map(({ period, version }) => (
+                <option key={version.id} value={version.id}>
+                  {period.period_start} / {period.period_end} · {version.label || version.version_type} · {version.status}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="grid gap-1">
+            {isZH ? '檢查日期' : 'Check date'}
+            <input type="date" className="rounded-lg border border-gray-200 p-2" value={date}
+              min={period?.period_start} max={period?.period_end} onChange={event => setDate(event.target.value)} />
+          </label>
+        </div>
+        {rosterError && <p role="alert" className="mt-2 text-xs text-rose-700">{isZH ? '未能載入更表，請重新整理。' : 'Could not load rosters. Please refresh.'}</p>}
+        {invalidDate && <p role="alert" className="mt-2 text-xs text-rose-700">{isZH ? '請選擇更期內的日期。' : 'Select a date within the roster period.'}</p>}
         <div className="mt-4 flex flex-wrap gap-2">
-          {prompts.map((prompt) => (
-            <button key={prompt} onClick={() => submit(prompt)} disabled={busy} className="rounded-full border border-pink-100 bg-pink-50 px-3 py-1.5 text-[10px] font-medium text-pink-700 hover:border-pink-200 disabled:opacity-50">
+          {prompts.filter(([intent]) => !check || check === intent).map(([intent, prompt]) => (
+            <button key={intent} onClick={() => submit(prompt, intent)} disabled={!canAsk || (intent === 'roster_validation' && !rosterVersionId)} className="rounded-full border border-pink-100 bg-pink-50 px-3 py-1.5 text-[10px] font-medium text-pink-700 hover:border-pink-200 disabled:opacity-50">
               {prompt}
             </button>
           ))}
@@ -149,8 +199,8 @@ export default function ComplianceQaPanel({ isZH, date, rosterVersionId, initial
             {units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}</option>)}
           </select>
           <label className="flex items-center gap-2">
-            <input type="checkbox" checked={explain} onChange={(e) => setExplain(e.target.checked)} />
-            {isZH ? '使用 AI 解釋' : 'Use AI explanation'}
+            <input type="checkbox" disabled={!modelAvailable} checked={modelAvailable && explain} onChange={(e) => setExplain(e.target.checked)} />
+            {isZH ? `使用 ${configuredModel} 解釋` : `Use ${configuredModel} explanation`}
           </label>
         </div>
         <label className="mt-4 block text-[10px] font-semibold text-gray-600">
@@ -164,7 +214,7 @@ export default function ComplianceQaPanel({ isZH, date, rosterVersionId, initial
         </label>
         <div className="mt-3 flex items-center justify-between gap-3">
           <p className="text-[10px] text-gray-400">{isZH ? `日期：${date || '未選'} · 更表版本：${rosterVersionId ? '已選' : '未選'}` : `Date: ${date || 'not selected'} · Roster version: ${rosterVersionId ? 'selected' : 'not selected'}`}</p>
-          <button onClick={() => submit()} disabled={busy || !scope || !question.trim()} className="rounded-xl px-5 py-2.5 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40" style={{ background: PINK }}>
+          <button onClick={() => submit()} disabled={!canAsk || !question.trim()} className="rounded-xl px-5 py-2.5 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40" style={{ background: PINK }}>
             {busy ? (isZH ? '核對證據中…' : 'Checking evidence…') : (isZH ? '提交問題' : 'Ask question')}
           </button>
         </div>
@@ -189,7 +239,7 @@ export default function ComplianceQaPanel({ isZH, date, rosterVersionId, initial
               <span className="text-[9px] text-slate-400">{answer.intent}</span>
             </div>
             <p className="text-sm leading-7 text-white">{answer.answer}</p>
-            {(answer.degraded || !answer.explained) && (
+            {explain && !answer.explained && (answer.verdict === 'compliant' || answer.verdict === 'not_compliant') && (
               <div className="rounded-xl border border-amber-400/25 bg-amber-400/10 p-3 text-[10px] leading-relaxed text-amber-200">
                 {isZH ? 'AI解釋現時不可用或被安全檢查拒絕；以上答案直接來自deterministic evidence。' : 'AI wording was unavailable or rejected by a safety check. The answer above comes directly from deterministic evidence.'}
               </div>
@@ -208,7 +258,10 @@ export default function ComplianceQaPanel({ isZH, date, rosterVersionId, initial
               </div>
             </div>
             <div className="border-t border-white/10 pt-3 text-[9px] text-slate-400">
-              {isZH ? '來源：' : 'Provider: '}{answer.provider || 'deterministic'} · {answer.explained ? (isZH ? 'AI已解釋' : 'AI phrasing used') : (isZH ? '原始證據答案' : 'Evidence-only answer')}
+              {answer.explained && !answer.degraded
+                ? (answer.provider === 'bedrock' && answer.metrics?.model_id === 'global.moonshotai.kimi-k3'
+                  ? 'Kimi K3 · Amazon Bedrock' : answer.provider)
+                : (isZH ? '只用規則檢查' : 'Rules only')}
             </div>
           </div>
         )}

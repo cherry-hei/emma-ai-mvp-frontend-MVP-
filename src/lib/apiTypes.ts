@@ -511,6 +511,7 @@ export interface EmergencyAiSuggestion {
   explained: boolean
   degraded: boolean
   failures: string[]
+  metrics?: Record<string, unknown>
 }
 
 export interface ComplianceQaAnswer {

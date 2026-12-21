@@ -304,7 +304,19 @@ def ask(client, facility_id: str, question: str, *,
     if not explain or verdict == "no_data":
         return answer
 
-    payload, _aliases = privacy.anonymise(_model_facts(facts))
+    # A six-week roster can produce hundreds of rows. Only the totals are
+    # needed to explain the publication decision. Keep individual findings local.
+    if intent == "roster_validation":
+        checks = facts.get("ratio_checks") or []
+        evidence = {"hard_count": facts["hard_count"], "soft_count": facts["soft_count"]}
+        if checks:
+            evidence["ratio_checks"] = {
+                "passing": sum(bool(row.get("passes")) for row in checks),
+                "total": len(checks),
+            }
+    else:
+        evidence = _model_facts(facts)
+    payload, _aliases = privacy.anonymise(evidence)
     secrets = (*privacy.collect_secrets(_rows_in(facts)), *_aliases.secrets())
     try:
         privacy.assert_clean(payload, secrets=secrets)
@@ -328,7 +340,9 @@ def ask(client, facility_id: str, question: str, *,
         return answer
 
     body = result.json() or {}
-    text = str(body.get("answer") or "").strip()
+    if not isinstance(body, dict) or not isinstance(body.get("answer"), str):
+        return answer
+    text = body["answer"].strip()
     if not text:
         return answer
     if str(body.get("verdict") or "").strip() != verdict:

@@ -7,6 +7,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from emma_core.services import ai_gateway
+from emma_core.services import ai_compliance
 
 
 @pytest.mark.parametrize("facility,expected", [(None, False), ("real-facility", False), ("synthetic-facility", True)])
@@ -92,3 +93,37 @@ def test_kimi_uses_bounded_non_reasoning_requests_and_rejects_incomplete_output(
     if finish == "ThrottlingException":
         assert "ThrottlingException" in result.failures[0]
         assert "sensitive provider detail" not in result.failures[0]
+
+
+def test_kimi_roster_check_sends_only_totals_and_preserves_the_verdict(monkeypatch):
+    model = "global.moonshotai.kimi-k3"
+    calls = []
+    violations = [{"severity": "hard", "staff_id": "private-id", "message": "private note"}] * 90
+    monkeypatch.setattr(ai_compliance.validation_svc, "validate_roster",
+                        lambda *args, **kwargs: {"violations": violations})
+    monkeypatch.setattr(ai_gateway.settings, "ai_synthetic_facility_ids", "synthetic")
+    monkeypatch.setattr(ai_gateway.settings, "bedrock_enabled", True)
+    monkeypatch.setattr(ai_gateway.settings, "bedrock_model_id", model)
+    monkeypatch.setattr(ai_gateway.settings, "bedrock_region", "ap-southeast-1")
+
+    class Runtime:
+        def invoke_model(self, **kwargs):
+            calls.append(json.loads(kwargs["body"])["messages"])
+            content = json.dumps({"verdict": "not_compliant", "answer": "有90項違規。"})
+            choice = {"finish_reason": "stop", "message": {"content": content}}
+            return {"body": io.BytesIO(json.dumps({"choices": [choice]}).encode())}
+
+    monkeypatch.setattr("boto3.client", lambda *args, **kwargs: Runtime())
+    def ask(facility, explain=True):
+        return ai_compliance.ask(None, facility, "更表 private question", explain=explain,
+                                 roster_version_id="private-version")
+
+    assert not ask("real").explained
+    assert not ask("synthetic", explain=False).explained
+    assert calls == []
+    result = ask("synthetic")
+    assert result.explained and result.metrics["model_id"] == model
+    assert result.verdict == "not_compliant" and result.facts["violations"] == violations
+    assert len(calls) == 1 and "private" not in str(calls[0])
+    assert "Traditional Chinese" in calls[0][0]["content"]
+    assert calls[0][1]["content"].endswith("Evidence: {'hard_count': 90, 'soft_count': 0}")

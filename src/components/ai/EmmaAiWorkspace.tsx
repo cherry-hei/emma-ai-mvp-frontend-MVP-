@@ -131,8 +131,11 @@ function EmergencyChat({ isZH }: { isZH: boolean }) {
         <AssistantBubble>
           <div className="flex flex-wrap items-center gap-2">
             <b className="text-slate-950">{isZH ? '替補建議已準備' : 'Replacement suggestion ready'}</b>
-            <span className={`rounded-full px-2 py-1 font-mono text-[9px] font-bold ${suggestion.degraded ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>
-              {suggestion.degraded ? (isZH ? 'deterministic降級' : 'deterministic fallback') : (suggestion.provider || 'provider ready')}
+            <span className={`rounded-full px-2 py-1 font-mono text-[9px] font-bold ${suggestion.degraded || !suggestion.explained ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>
+              {suggestion.degraded || !suggestion.explained
+                ? (isZH ? '只用規則檢查' : 'Rules only')
+                : suggestion.provider === 'bedrock' && suggestion.metrics?.model_id === 'global.moonshotai.kimi-k3'
+                  ? 'Kimi K3 · Amazon Bedrock' : suggestion.provider}
             </span>
           </div>
           <p className="mt-2">{suggestion.reason || (isZH ? '建議依據已通過deterministic檢查。' : 'The recommendation is bounded by deterministic checks.')}</p>
@@ -217,7 +220,7 @@ export default function EmmaAiWorkspace({ isZH }: { isZH: boolean }) {
               </AssistantBubble>
               <ComplianceQaPanel
                 isZH={isZH}
-                date={rosterContext.date || hkDate}
+                date={rosterContext.date || (rosterContext.versionId ? '' : hkDate)}
                 rosterVersionId={rosterContext.versionId}
                 initialQuestion={rosterContext.question}
               />
