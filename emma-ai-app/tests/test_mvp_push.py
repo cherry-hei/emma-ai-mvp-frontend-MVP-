@@ -30,6 +30,18 @@ class _Query:
     def select(self, *_a, **_k):
         return self
 
+    def order(self, column):
+        self.sort_column = column
+        return self
+
+    def limit(self, n):
+        self.max_rows = n
+        return self
+
+    def gt(self, column, value):
+        self.lower_bound = (column, value)
+        return self
+
     def insert(self, payload, **_k):
         self.mode, self.payload = "insert", payload
         return self
@@ -66,7 +78,12 @@ class _Query:
         if self.mode == "update":
             for row in hit:
                 row.update(self.payload)
-        return type("R", (), {"data": hit})()
+        if hasattr(self, "lower_bound"):
+            col, lower = self.lower_bound
+            hit = [row for row in hit if row[col] > lower]
+        if hasattr(self, "sort_column"):
+            hit.sort(key=lambda row: row[self.sort_column])
+        return type("R", (), {"data": hit[:getattr(self, "max_rows", None)], "count": len(hit)})()
 
 
 class _DB:
@@ -455,9 +472,9 @@ def test_pushing_a_notification_attempts_the_phone_too(monkeypatch):
 # ── roster changes as a push trigger (SA.4b) ────────────────────────────────
 def _roster_db(**extra):
     return _DB(
-        shifts=[{"id": "sh-1", "roster_version_id": "rv-1", "date": "2026-09-01"},
-                {"id": "sh-2", "roster_version_id": "rv-1", "date": "2026-09-02"},
-                {"id": "sh-other", "roster_version_id": "rv-2", "date": "2026-10-01"}],
+        shifts=[{"id": "sh-1", "facility_id": "f1", "roster_version_id": "rv-1", "date": "2026-09-01"},
+                {"id": "sh-2", "facility_id": "f1", "roster_version_id": "rv-1", "date": "2026-09-02"},
+                {"id": "sh-other", "facility_id": "f1", "roster_version_id": "rv-2", "date": "2026-10-01"}],
         shift_assignments=[
             {"id": "a1", "shift_id": "sh-1", "staff_id": "s1"},
             {"id": "a2", "shift_id": "sh-2", "staff_id": "s1"},
