@@ -22,11 +22,12 @@ function valueSummary(value: unknown): string {
   return String(value)
 }
 
-export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersionId: initialVersion, initialQuestion = '' }: {
+export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersionId: initialVersion, initialQuestion = '', initialRule }: {
   isZH: boolean
   date: string
   rosterVersionId: string
   initialQuestion?: string
+  initialRule?: string
 }) {
   const { user } = useAuth()
   const scope = user ? `${user.userId}:${user.facilityId ?? ''}:${user.role ?? ''}` : ''
@@ -94,7 +95,7 @@ export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersi
     ['roster_validation', isZH ? '目前選擇嘅更表有冇違反硬性規則？' : 'Does the selected roster have any hard violations?'],
   ]
   const invalidDate = !date || !!period && (date < period.period_start || date > period.period_end)
-  const canAsk = !!scope && !busy && !invalidDate && (!rosterVersionId || !!period)
+  const canAsk = (intent: string) => !!scope && !busy && (intent === 'thresholds' || (!!period && !invalidDate))
 
   const factRows = useMemo(() => answer ? Object.entries(answer.facts || {}) : [], [answer])
   const verdictLabel = (value: string) => {
@@ -105,7 +106,7 @@ export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersi
 
   async function submit(nextQuestion?: string, intent = check) {
     const text = (nextQuestion ?? question).trim()
-    if (!canAsk || !text) return
+    if (!canAsk(intent) || !text) return
     const request = ++requests.current
     const current = () => request === requests.current && context === activeContext.current
     setQuestion(text)
@@ -115,8 +116,8 @@ export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersi
     try {
       const result = await api.complianceQa({
         question: text,
-        date: date || undefined,
-        roster_version_id: rosterVersionId || undefined,
+        date: intent === 'thresholds' ? undefined : date,
+        roster_version_id: intent === 'thresholds' ? undefined : rosterVersionId,
         explain: modelAvailable && explain,
         intent: intent || undefined,
         unit_id: unitId || undefined,
@@ -169,14 +170,21 @@ export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersi
           <label className="grid gap-1">
             {isZH ? '檢查日期' : 'Check date'}
             <input type="date" className="rounded-lg border border-gray-200 p-2" value={date}
-              min={period?.period_start} max={period?.period_end} onChange={event => setDate(event.target.value)} />
+              min={period?.period_start} max={period?.period_end} onChange={event => {
+                setDate(event.target.value)
+                if (question === initialQuestion || prompts.some(([, text]) => text === question)) setQuestion('')
+              }} />
           </label>
         </div>
         {rosterError && <p role="alert" className="mt-2 text-xs text-rose-700">{isZH ? '未能載入更表，請重新整理。' : 'Could not load rosters. Please refresh.'}</p>}
-        {invalidDate && <p role="alert" className="mt-2 text-xs text-rose-700">{isZH ? '請選擇更期內的日期。' : 'Select a date within the roster period.'}</p>}
+        {!period && !rosterError && <p className="mt-2 text-xs text-gray-600">{isZH ? '請先選擇更表版本，或選擇證書提示。' : 'Select a roster version or choose Certificate thresholds.'}</p>}
+        {period && invalidDate && <p role="alert" className="mt-2 text-xs text-rose-700">{isZH ? '請選擇更期內的日期。' : 'Select a date within the roster period.'}</p>}
+        {period && initialRule && rosterVersionId === initialVersion && selectedDate === null && (
+          <p className="mt-2 text-xs text-sky-800">{isZH ? '更表規則' : 'Roster rule'} · {initialRule}</p>
+        )}
         <div className="mt-4 flex flex-wrap gap-2">
           {prompts.filter(([intent]) => !check || check === intent).map(([intent, prompt]) => (
-            <button key={intent} onClick={() => submit(prompt, intent)} disabled={!canAsk || (intent === 'roster_validation' && !rosterVersionId)} className="rounded-full border border-pink-100 bg-pink-50 px-3 py-1.5 text-[10px] font-medium text-pink-700 hover:border-pink-200 disabled:opacity-50">
+            <button key={intent} onClick={() => submit(prompt, intent)} disabled={!canAsk(intent)} className="rounded-full border border-pink-100 bg-pink-50 px-3 py-1.5 text-[10px] font-medium text-pink-700 hover:border-pink-200 disabled:opacity-50">
               {prompt}
             </button>
           ))}
@@ -214,7 +222,7 @@ export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersi
         </label>
         <div className="mt-3 flex items-center justify-between gap-3">
           <p className="text-[10px] text-gray-400">{isZH ? `日期：${date || '未選'} · 更表版本：${rosterVersionId ? '已選' : '未選'}` : `Date: ${date || 'not selected'} · Roster version: ${rosterVersionId ? 'selected' : 'not selected'}`}</p>
-          <button onClick={() => submit()} disabled={!canAsk || !question.trim()} className="rounded-xl px-5 py-2.5 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40" style={{ background: PINK }}>
+          <button onClick={() => submit()} disabled={!canAsk(check) || !question.trim()} className="rounded-xl px-5 py-2.5 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40" style={{ background: PINK }}>
             {busy ? (isZH ? '核對證據中…' : 'Checking evidence…') : (isZH ? '提交問題' : 'Ask question')}
           </button>
         </div>

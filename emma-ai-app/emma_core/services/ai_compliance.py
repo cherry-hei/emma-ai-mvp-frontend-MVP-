@@ -40,13 +40,13 @@ NEEDS_LABEL = {"on_date": "a date", "roster_version_id": "a roster draft"}
 # "do we need a new operating licence" is not a staff certificate question.
 INTENTS: dict[str, dict] = {
     "staffing_ratio": {
-        "needs": ("on_date",),
+        "needs": ("on_date", "roster_version_id"),
         "words": ("ratio", "staffing", "understaffed", "enough staff",
                   "short of staff", "short-staffed", "人手", "比例"),
         "asks": "whether staffing meets the required ratio on a day",
     },
     "breach_minutes": {
-        "needs": ("on_date",),
+        "needs": ("on_date", "roster_version_id"),
         "words": ("breach", "breach minutes", "how many minutes", "分鐘"),
         "asks": "how many minutes of a day breach a staffing window",
     },
@@ -125,7 +125,7 @@ def _unsupported_numbers(text: str, allowed: set[str]) -> list[str]:
 
 # ── the deterministic checks ─────────────────────────────────────────────────
 def _ratio_facts(client, facility_id: str, on_date: Date,
-                 roster_version_id: str | None, unit_id: str | None = None) -> tuple[str, dict]:
+                 roster_version_id: str, unit_id: str | None = None) -> tuple[str, dict]:
     rows = compliance.compute_ratios(client, facility_id, on_date,
                                      roster_version_id=roster_version_id)
     checks = [r.model_dump() if hasattr(r, "model_dump") else dict(r) for r in rows]
@@ -141,7 +141,7 @@ def _ratio_facts(client, facility_id: str, on_date: Date,
 
 
 def _breach_facts(client, facility_id: str, on_date: Date,
-                  roster_version_id: str | None, unit_id: str | None = None) -> tuple[str, dict]:
+                  roster_version_id: str, unit_id: str | None = None) -> tuple[str, dict]:
     rows = compliance.minute_ratio(client, facility_id, on_date,
                                    roster_version_id=roster_version_id)
     rows = [dict(r) for r in rows]
@@ -208,9 +208,26 @@ def _plain_text(intent: str, verdict: str, facts: dict) -> str:
     return "That is not something this system holds rules for."
 
 
+def _staffing_check(client, facility_id, params, compute):
+    # Two drafts can cover the same day. Never pool their staff or treat a
+    # missing version as a day with zero scheduled workers.
+    version_id = params["roster_version_id"]
+    day = params["on_date"]
+    versions = (client.table("roster_versions").select("period_id")
+                .eq("facility_id", facility_id).eq("id", version_id).execute().data)
+    if versions:
+        periods = (client.table("roster_periods").select("id")
+                   .eq("facility_id", facility_id).eq("id", versions[0]["period_id"])
+                   .lte("period_start", day.isoformat()).gte("period_end", day.isoformat())
+                   .execute().data)
+        if periods:
+            return compute(client, facility_id, day, version_id, params.get("unit_id"))
+    return "needs_detail", {}
+
+
 CHECKS = {
-    "staffing_ratio": lambda c, f, p: _ratio_facts(c, f, p["on_date"], p.get("roster_version_id"), p.get("unit_id")),
-    "breach_minutes": lambda c, f, p: _breach_facts(c, f, p["on_date"], p.get("roster_version_id"), p.get("unit_id")),
+    "staffing_ratio": lambda c, f, p: _staffing_check(c, f, p, _ratio_facts),
+    "breach_minutes": lambda c, f, p: _staffing_check(c, f, p, _breach_facts),
     "thresholds": lambda c, f, p: _threshold_facts(c, f),
     "roster_validation": lambda c, f, p: _validation_facts(c, f, p["roster_version_id"]),
 }
@@ -298,6 +315,9 @@ def ask(client, facility_id: str, question: str, *,
                       + " before it can be answered.")
 
     verdict, facts = CHECKS[intent](client, facility_id, params)
+    if verdict == "needs_detail":
+        return Answer(intent=intent, verdict=verdict, missing=["roster_version_id", "on_date"],
+                      text="Select a roster version and a date in its period.")
     plain = _plain_text(intent, verdict, facts)
     answer = Answer(intent=intent, verdict=verdict, text=plain, facts=facts)
     answer.sources = _source_refs(facts)

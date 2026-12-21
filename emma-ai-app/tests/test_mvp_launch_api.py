@@ -57,7 +57,7 @@ def test_a_manager_cannot_enable_external_ai_for_an_unlisted_tenant(monkeypatch)
             assert status["providers"] == ["offline"]
             assert not status["bedrock_enabled"]
             response = client.post("/ai/compliance-qa", json={
-                "question": "staffing ratio", "date": "2026-11-03",
+                "question": "staffing ratio", "date": "2026-11-03", "roster_version_id": "draft-a",
                 "facility_id": "approved-synthetic",
             })
             assert response.status_code == 200

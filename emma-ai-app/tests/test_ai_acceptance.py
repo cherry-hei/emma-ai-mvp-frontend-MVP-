@@ -110,7 +110,8 @@ def ratio(monkeypatch, passes):
 def test_C1_compliant_staffing_check(monkeypatch):
     ratio(monkeypatch, True)
     answer = qa.ask(
-        None, "f1", "staffing ratio", on_date=date(2026, 11, 1), explain=False
+        None, "f1", "staffing ratio", on_date=date(2026, 11, 1),
+        roster_version_id="draft-a", explain=False
     )
     assert answer.verdict == "compliant" and answer.facts["checks"][0]["actual"] == 3
 
@@ -118,7 +119,8 @@ def test_C1_compliant_staffing_check(monkeypatch):
 def test_C2_shortfall_follows_the_evidence(monkeypatch):
     ratio(monkeypatch, False)
     answer = qa.ask(
-        None, "f1", "staffing ratio", on_date=date(2026, 11, 1), explain=False
+        None, "f1", "staffing ratio", on_date=date(2026, 11, 1),
+        roster_version_id="draft-a", explain=False
     )
     assert answer.verdict == "not_compliant"
     assert (
