@@ -28,6 +28,7 @@ KNOWN_KEYS = (
     "working_hours",        # NAAC's dual 44h office / 49h frontline week
     "duty_supervisor_quota",  # per-person '#' allocation for a cycle
     "meal_breaks",          # when each batch eats, and who eats late
+    "duty_request_window",
     "coverage_minimums",    # statutory staff-on-duty windows
 )
 

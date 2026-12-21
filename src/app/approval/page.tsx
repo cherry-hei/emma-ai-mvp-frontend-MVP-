@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/api'
+import { DutyWindowPanel } from '@/components/approval/DutyWindowPanel'
 import { approvalCsv } from '@/lib/approval-csv.js'
 import type { LeaveCategory, LeaveGroup, LeaveRequest, LeaveStats, Unit } from '@/lib/apiTypes'
 import { useLang } from '@/components/layout/LanguageContext'
@@ -517,6 +518,10 @@ export default function ApprovalPage() {
           {L.export}
         </button>}
       </div>
+
+      {category === 'duty' && canDecide(role, 'approve.leave') && (
+        <DutyWindowPanel key={scope} />
+      )}
 
       {error && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">

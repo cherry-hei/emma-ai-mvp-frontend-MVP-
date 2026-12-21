@@ -42,6 +42,8 @@ def config_keys():
 def put_config(body: FacilityConfigRequest, ctx: AuthCtx = Depends(get_ctx)):
     """Publish a new version of one config key, retiring the previous one."""
     _require_write_role(ctx)
+    if body.config_key == "duty_request_window":
+        raise api_error(422, "invalid_config", "Use the duty request window endpoint.")
     previous = svc.get_config(ctx.client, ctx.facility_id, body.config_key)
     row = svc.put_config(
         ctx.client, ctx.facility_id, config_key=body.config_key,
