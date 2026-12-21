@@ -1,12 +1,20 @@
-"""Staff accounts must not reach facility-wide manager features."""
+"""Roster completeness and access checks for the trial."""
+
+from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
 from api.deps import AuthCtx, get_ctx
 from api.main import app
+from api.routers import roster
+from emma_core.errors import RosterReadConflict
+from emma_core.services import me
+from emma_core.services._common import version_rows
 from emma_core.models import Profile
 from emma_core.services import ai_compliance, ai_gateway, audit
 from fastapi.testclient import TestClient
+from tests.test_optimize_service import FakeSupabase
 
 
 def test_staff_cannot_query_compliance_suggestions_or_download_exports():
@@ -66,3 +74,68 @@ def test_a_manager_cannot_enable_external_ai_for_an_unlisted_tenant(monkeypatch)
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(original)
+
+
+def test_large_roster_is_complete_and_scoped(monkeypatch):
+    db = FakeSupabase()
+    cells = [{"id": i, "facility_id": "f", "roster_version_id": "v"} for i in range(43 * 42)]
+    db.data["shifts"] = list(reversed(cells)) + [
+        dict(cells[0], facility_id="other"), dict(cells[0], roster_version_id="draft"),
+    ]
+    assert version_rows(db, "f", "v") == cells
+
+    query = type(db.table("shifts"))
+    execute = query.execute
+
+    def drop_tail(self):
+        result = execute(self)
+        if result.data[0]["id"] >= 500:
+            result.data = []
+        return result
+
+    monkeypatch.setattr(query, "execute", drop_tail)
+    with pytest.raises(RosterReadConflict, match="Incomplete"):
+        version_rows(db, "f", "v")
+
+
+def test_staff_week_uses_each_cycles_operative_version():
+    db = FakeSupabase()
+    db.data["staff"] = [dict(id="nurse", facility_id="f")]
+    db.data["roster_periods"] = [
+        dict(id="p1", facility_id="f", period_start="2026-12-01", period_end="2026-12-31"),
+        dict(id="p2", facility_id="f", period_start="2027-01-01", period_end="2027-01-31"),
+    ]
+    db.data["roster_versions"] = [
+        dict(id="old", facility_id="f", period_id="p1", status="published", created_at=1),
+        dict(id="draft", facility_id="f", period_id="p1", version_type="manual", created_at=2),
+        dict(id="new", facility_id="f", period_id="p2", version_type="manual", created_at=3),
+    ]
+    db.data["shifts"] = [
+        dict(id=v, facility_id="f", roster_version_id=v, date=d, shift_type=code, is_working=True)
+        for v, d, code in [("old", "2026-12-31", "A7"), ("draft", "2026-12-31", "A9"),
+                           ("new", "2027-01-01", "P2")]
+    ]
+    db.data["shift_assignments"] = [
+        dict(id=v, shift_id=v, staff_id="nurse") for v in ("old", "draft", "new")
+    ]
+
+    def read():
+        return me.my_roster(db, "f", "nurse", start=date(2026, 12, 31), end=date(2027, 1, 1))
+
+    assert [day["shift_type"] for day in read()["days"]] == ["A7", "P2"]
+    db.data["roster_periods"][1]["period_start"] = "2026-12-31"
+    with pytest.raises(RosterReadConflict, match="Overlapping"):
+        read()
+
+
+def test_staff_request_choices_skip_retired_codes(monkeypatch):
+    active = SimpleNamespace(available_for_assignment=True)
+    retired = SimpleNamespace(available_for_assignment=False)
+    monkeypatch.setattr(roster.svc, "get_shift_defs", lambda *_: [active, retired])
+
+    def choices(role):
+        ctx = AuthCtx(token="synthetic", client=None, profile=Profile(id="a", role=role, facility_id="f"))
+        return roster.shift_definitions(ctx)
+
+    assert choices("staff") == [active]
+    assert choices("OWNER") == [active, retired]

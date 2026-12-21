@@ -33,7 +33,7 @@ from ..solver.inputs import AgencyLimitsInput, DutyTask, PreferenceInput
 from ..shifttime import duty_segments, envelope, hong_kong_clock, paid_minutes
 from ..solver.timeutils import to_minutes
 from . import compliance, validation
-from ._common import assignments_for_shifts, fetch_in
+from ._common import assignments_for_shifts, fetch_in, version_rows
 from .organisations import org_id_for
 
 _AUDIT_RANKS = {"RN", "EN", "HW"}      # slots of these ranks involve medication duty
@@ -274,12 +274,8 @@ def _prior_night_history(client, facility_id: str, period_start: Date,
     )
     if not versions:
         return Counter(), Counter(), set()
-    shifts = (
-        client.table("shifts").select("*")
-        .eq("facility_id", facility_id)
-        .in_("roster_version_id", [row["id"] for row in versions])
-        .execute().data
-    )
+    shifts = [shift for version in versions
+              for shift in version_rows(client, facility_id, version["id"])]
     shifts = [
         row for row in shifts
         if str(row.get("shift_type") or "").upper() in night_types
@@ -410,7 +406,7 @@ def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=N
     # denormalised row set.
     #
     # SQL: select * from shifts where roster_version_id = :source_version_id
-    shifts = client.table("shifts").select("*").eq("roster_version_id", src["id"]).execute().data
+    shifts = version_rows(client, facility_id, src["id"])
     shift_ids = [s["id"] for s in shifts]
     assigns = []
     if shift_ids:

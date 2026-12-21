@@ -46,6 +46,10 @@ class _Query:
     def in_(self, col, vals):
         self._filters.append(("in", col, list(vals))); return self
 
+    def gt(self, col, val):
+        self._filters.append(("gt", col, val))
+        return self
+
     def gte(self, col, val):
         self._filters.append(("gte", col, val)); return self
 
@@ -71,6 +75,8 @@ class _Query:
             if f[0] == "eq" and row.get(f[1]) != f[2]:
                 return False
             if f[0] == "in" and row.get(f[1]) not in f[2]:
+                return False
+            if f[0] == "gt" and row[f[1]] <= f[2]:
                 return False
             if f[0] == "gte" and not (str(row.get(f[1])) >= str(f[2])):
                 return False
@@ -116,9 +122,9 @@ class _Query:
         out = [r for r in rows if self._match(r)]
         if self._order:
             out.sort(key=lambda r: r.get(self._order) or r.get("_seq", 0), reverse=self._desc)
-        if self._limit is not None:
-            out = out[: self._limit]
-        return _Result(out)
+        result = _Result(out[:self._limit])
+        result.count = len(out)
+        return result
 
 
 class FakeSupabase:

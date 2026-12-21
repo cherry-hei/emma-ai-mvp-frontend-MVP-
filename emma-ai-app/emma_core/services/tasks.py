@@ -288,19 +288,10 @@ def exceptions_for(client, facility_id: str, *, task_assignment_id: str | None =
 
 
 def for_staff_date(client, facility_id: str, staff_id: str, on: Date) -> list[dict]:
-    """Materialised tasks for one staff member on one day, newest roster wins."""
-    from ._common import operative_version, resolve_period
+    """Materialised tasks for one staff member on one day, using the operative roster for that date."""
+    from ._common import operative_shifts
 
-    period = resolve_period(client, facility_id, None)
-    if not period:
-        return []
-    version = operative_version(client, facility_id, period["id"])
-    if not version:
-        return []
-    # SQL: select * from shifts
-    #      where roster_version_id = :version_id and date = :on
-    shifts = (client.table("shifts").select("*")
-              .eq("roster_version_id", version["id"]).eq("date", str(on)).execute().data)
+    shifts = operative_shifts(client, facility_id, on, on)
     if not shifts:
         return []
     by_id = {s["id"]: s for s in shifts}

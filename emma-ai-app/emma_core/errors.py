@@ -9,6 +9,10 @@ Those raise `RuleViolationError` so the reasons survive as data.
 from __future__ import annotations
 
 
+class RosterReadConflict(RuntimeError):
+    """The requested dates cannot be read as one consistent roster."""
+
+
 class RuleViolationError(ValueError):
     """A rejection that carries machine-readable reasons alongside its message.
 

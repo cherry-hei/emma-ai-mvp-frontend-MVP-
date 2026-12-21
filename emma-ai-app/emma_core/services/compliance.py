@@ -20,7 +20,7 @@ from datetime import date as Date, timedelta
 
 from ..models import RatioResult
 from ..shifttime import covers_window, day_spans, duty_spans, to_minutes
-from ._common import assignments_for_shifts
+from ._common import assignments_for_shifts, version_rows
 
 CERT_WARN_DAYS = 90
 AN_MONTHLY_LIMIT = 2          # facility policy: at most 2 AN shifts per staff per month
@@ -554,12 +554,13 @@ def _load_range(client, facility_id: str, start: Date, end: Date,
     #      where facility_id = :facility_id and is_working = true
     #        and date >= :start and date <= :end
     #        [and roster_version_id = :roster_version_id]   -- when scoped to a version
-    shifts_q = (client.table("shifts").select("*")
-                .eq("facility_id", facility_id).eq("is_working", True)
-                .gte("date", str(start)).lte("date", str(end)))
     if roster_version_id:
-        shifts_q = shifts_q.eq("roster_version_id", roster_version_id)
-    shift_by = {s["id"]: s for s in shifts_q.execute().data}
+        shifts = version_rows(client, facility_id, roster_version_id, start=start, end=end, working_only=True)
+    else:
+        shifts = (client.table("shifts").select("*")
+                  .eq("facility_id", facility_id).eq("is_working", True)
+                  .gte("date", str(start)).lte("date", str(end)).execute().data)
+    shift_by = {s["id"]: s for s in shifts}
 
     assigns = []
     if shift_by:
@@ -671,9 +672,8 @@ def threshold_monitors(client, facility_id: str) -> list[dict]:
         # SQL: select * from shifts
         #      where roster_version_id = :version_id and is_working = true
         #        and date >= :month_start and date <= :month_end
-        shifts = (client.table("shifts").select("*")
-                  .eq("roster_version_id", version["id"]).eq("is_working", True)
-                  .gte("date", month_start).lte("date", month_end).execute().data)
+        shifts = version_rows(client, facility_id, version["id"], start=month_start,
+                              end=month_end, working_only=True)
         by_id = {s["id"]: s for s in shifts}
         if by_id:
             # SQL: select shift_id, staff_id, role, is_agency, status

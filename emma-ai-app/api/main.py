@@ -5,7 +5,7 @@ from fastapi.responses import JSONResponse
 from postgrest.exceptions import APIError as PostgrestAPIError
 
 from emma_core.config import settings
-from emma_core.errors import RuleViolationError
+from emma_core.errors import RosterReadConflict, RuleViolationError
 
 from api.routers import ai as _ai
 from api.routers import analytics as _analytics
@@ -65,6 +65,12 @@ def _postgrest_error(_request: Request, exc: PostgrestAPIError) -> JSONResponse:
         str(getattr(exc, "code", "") or ""), (500, "db_error"))
     return JSONResponse(status_code=status_code,
                         content={"detail": {"code": code, "message": message}})
+
+
+@app.exception_handler(RosterReadConflict)
+def _roster_conflict(_request: Request, exc: RosterReadConflict) -> JSONResponse:
+    return JSONResponse(status_code=409,
+                        content={"detail": {"code": "roster_read_conflict", "message": str(exc)}})
 
 
 @app.exception_handler(RuleViolationError)

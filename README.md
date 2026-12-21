@@ -56,7 +56,8 @@ through the caller's facility before using a service client for trusted writes.
   remains responsible for verdicts, eligibility and replacement ranking.
 - NAAC workbook export supports an 18-sheet preview based on the original
   28 September to 8 November TAHDuty layout. Weekly grids keep meal, shift and
-  task columns separate. Daily task codes still await confirmation.
+  task columns separate. The NAAC trial has 92 active tasks. The codes
+  `IP`, `巡`, `頌` and `參` remain pending.
 - Report previews ignore responses from an old period or signed-in identity.
   Downloads refresh expired sessions, retain draft filenames and reject empty
   or unexpected file responses. Changing the period cancels an active download.

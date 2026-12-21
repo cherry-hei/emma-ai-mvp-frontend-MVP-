@@ -28,18 +28,8 @@ from ._common import (
     iso,
     operative_version,
     resolve_period,
+    version_rows,
 )
-
-
-def _all_rows(query) -> list[dict]:
-    page_size = 500
-    query = query.order("id")
-    rows = []
-    while True:
-        batch = query.range(len(rows), len(rows) + page_size - 1).execute().data
-        if not batch:
-            return rows
-        rows.extend(batch)
 
 
 def load_context(
@@ -77,12 +67,7 @@ def load_context(
         version = operative_version(client, facility_id, period_id)
     if not version:
         raise ValueError("roster version not found")
-    shifts = _all_rows(
-        client.table("shifts")
-        .select("*")
-        .eq("facility_id", facility_id)
-        .eq("roster_version_id", version["id"])
-    )
+    shifts = version_rows(client, facility_id, version["id"])
     assignments = [
         a
         for a in assignments_for_shifts(

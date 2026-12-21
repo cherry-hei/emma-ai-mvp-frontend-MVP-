@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query, Response
 
 from api.deps import AuthCtx, api_error, get_ctx
 from emma_core.constants import PUBLISH_THRESHOLD
+from emma_core.permissions import SystemRole
 from emma_core.db import get_service_client
 from emma_core.models import (
     CellWriteRequest, PeriodCreateRequest, PeriodOut, RosterGrid, ShiftDef,
@@ -88,7 +89,11 @@ def get_roster(period_id: str,
 # ── facility dictionaries ───────────────────────────────────────────────────
 @router.get("/shift-definitions", response_model=list[ShiftDef])
 def shift_definitions(ctx: AuthCtx = Depends(get_ctx)):
-    return svc.get_shift_defs(ctx.client, ctx.facility_id)
+    definitions = svc.get_shift_defs(ctx.client, ctx.facility_id)
+    # The Staff App uses this list for new requests. Historical cells keep their codes.
+    if ctx.role is SystemRole.FRONTLINE:
+        return [row for row in definitions if row.available_for_assignment]
+    return definitions
 
 
 @router.get("/task-definitions", response_model=list[TaskDefOut])

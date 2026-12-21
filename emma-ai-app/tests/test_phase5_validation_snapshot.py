@@ -20,7 +20,7 @@ class FakeQuery:
         self.filters: list[tuple[str, str, object]] = []
         self.row_limit: int | None = None
 
-    def select(self, _columns: str = "*"):
+    def select(self, _columns: str = "*", *, count=None):
         return self
 
     def insert(self, _payload):
@@ -80,7 +80,7 @@ class FakeQuery:
             return SimpleNamespace(data=[])
         rows = [deepcopy(row) for row in self.client.rows.get(self.table, ())
                 if self._matches(row)]
-        return SimpleNamespace(data=rows[:self.row_limit] if self.row_limit else rows)
+        return SimpleNamespace(data=rows[:self.row_limit] if self.row_limit else rows, count=len(rows))
 
 
 class FakeClient:

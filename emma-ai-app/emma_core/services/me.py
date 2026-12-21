@@ -11,7 +11,7 @@ from datetime import date as Date, timedelta
 from . import attendance as att
 from . import tasks as task_svc
 from ._common import (
-    as_date, iso, operative_version, resolve_period, shift_minutes, staff_by_id,
+    as_date, iso, operative_shifts, operative_version, resolve_period, shift_minutes, staff_by_id,
     assignments_for_shifts,
 )
 from .compliance import compute_ratios
@@ -39,19 +39,8 @@ def _staff_row(client, facility_id: str, staff_id: str) -> dict:
 
 def _my_shifts(client, facility_id: str, staff_id: str,
                start: Date, end: Date) -> list[dict]:
-    """Rostered cells for [start, end] from the operative version, newest first."""
-    period = resolve_period(client, facility_id, None)
-    if not period:
-        return []
-    version = operative_version(client, facility_id, period["id"])
-    if not version:
-        return []
-    # SQL: select * from shifts
-    #      where roster_version_id = :version_id
-    #        and date >= :start and date <= :end
-    shifts = (client.table("shifts").select("*")
-              .eq("roster_version_id", version["id"])
-              .gte("date", str(start)).lte("date", str(end)).execute().data)
+    """Rostered cells for the requested dates in each operative version."""
+    shifts = operative_shifts(client, facility_id, start, end)
     if not shifts:
         return []
     by_id = {s["id"]: s for s in shifts}
@@ -241,20 +230,8 @@ def my_leave(client, facility_id: str, staff_id: str) -> list[dict]:
 
 
 def colleagues_on(client, facility_id: str, on: Date) -> list[dict]:
-    """Who else is on duty today - shown on the staff app's shift screen."""
-    period = resolve_period(client, facility_id, None)
-    if not period:
-        return []
-    version = operative_version(client, facility_id, period["id"])
-    if not version:
-        return []
-    # SQL: select * from shifts
-    #      where roster_version_id = :version_id
-    #        and date = :on
-    #        and is_working = true
-    shifts = (client.table("shifts").select("*")
-              .eq("roster_version_id", version["id"]).eq("date", str(on))
-              .eq("is_working", True).execute().data)
+    """Who else is on duty on the selected date."""
+    shifts = [s for s in operative_shifts(client, facility_id, on, on) if s["is_working"]]
     if not shifts:
         return []
     by_id = {s["id"]: s for s in shifts}

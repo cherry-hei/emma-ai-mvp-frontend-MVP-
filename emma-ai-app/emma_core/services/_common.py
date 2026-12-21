@@ -9,6 +9,7 @@ from __future__ import annotations
 import calendar
 from datetime import date as Date, datetime, timezone
 
+from ..errors import RosterReadConflict
 from ..shifttime import day_spans, paid_minutes, to_minutes
 
 LEAVE_CODES = {"AL", "SL", "DSL"}        # non-working codes that mean "away"
@@ -131,6 +132,58 @@ def operative_version(client, facility_id: str, period_id: str) -> dict | None:
 # that fans out over a roster's ids goes through the helpers below so the request
 # is split rather than rejected.
 IN_CHUNK = 120
+
+
+def version_rows(client, facility_id: str, version_id: str, *, table="shifts",
+                 select="*", start=None, end=None, working_only=False) -> list[dict]:
+    """Read a whole version even when a 42-day grid exceeds the API row cap."""
+    rows = []
+    total = None
+    while True:
+        query = (client.table(table).select(select, count="exact")
+                 .eq("facility_id", facility_id).eq("roster_version_id", version_id))
+        if start is not None:
+            query = query.gte("date", str(start))
+        if end is not None:
+            query = query.lte("date", str(end))
+        if working_only:
+            query = query.eq("is_working", True)
+        if rows:
+            query = query.gt("id", rows[-1]["id"])
+        page = query.order("id").limit(500).execute()
+        if total is None:
+            total = page.count
+        if page.count is None or len(rows) + page.count != total:
+            raise RosterReadConflict("Roster size changed during read. Please reload.")
+        if len(page.data) > page.count or (not page.data and len(rows) < total):
+            raise RosterReadConflict("Incomplete roster response. Please reload.")
+        rows.extend(page.data)
+        if len(rows) == total:
+            return rows
+
+
+def operative_shifts(client, facility_id, start, end):
+    """Read only the requested days, including a window across two cycles."""
+    periods = (client.table("roster_periods").select("id,period_start,period_end")
+               .eq("facility_id", facility_id)
+               .lte("period_start", str(end)).gte("period_end", str(start))
+               .execute().data)
+    shifts = []
+    windows = []
+    for period in periods:
+        version = operative_version(client, facility_id, period["id"])
+        if not version:
+            continue
+        first = max(start, as_date(period["period_start"]))
+        last = min(end, as_date(period["period_end"]))
+        rows = version_rows(client, facility_id, version["id"], start=first, end=last)
+        if not rows:
+            continue
+        if any(first <= hi and last >= lo for lo, hi in windows):
+            raise RosterReadConflict("Overlapping roster periods. Confirm the active cycle.")
+        windows.append((first, last))
+        shifts.extend(rows)
+    return shifts
 
 
 def fetch_in(client, table: str, column: str, values, *, select: str = "*",

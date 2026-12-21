@@ -21,7 +21,7 @@ from .. import naac_rules
 from ..constants import can_cover_rank
 from ..shifttime import duty_segments, envelope, paid_minutes, to_minutes
 from . import compliance, scheduling
-from ._common import assignments_for_shifts
+from ._common import assignments_for_shifts, version_rows
 from .organisations import org_id_for
 
 
@@ -2178,14 +2178,7 @@ def load_snapshot(client, facility_id: str, roster_version_id: str) -> RosterSna
         .data
     )
     facility = facilities[0] if facilities else {"id": facility_id}
-    shifts = (
-        client.table("shifts")
-        .select("*")
-        .eq("facility_id", facility_id)
-        .eq("roster_version_id", roster_version_id)
-        .execute()
-        .data
-    )
+    shifts = version_rows(client, facility_id, roster_version_id)
     assignments = []
     if shifts:
         assignments = assignments_for_shifts(
@@ -2212,14 +2205,7 @@ def load_snapshot(client, facility_id: str, roster_version_id: str) -> RosterSna
         .execute()
         .data
     )
-    task_assignments = (
-        client.table("task_assignments")
-        .select("*")
-        .eq("facility_id", facility_id)
-        .eq("roster_version_id", roster_version_id)
-        .execute()
-        .data
-    )
+    task_assignments = version_rows(client, facility_id, roster_version_id, table="task_assignments")
     task_assignments = [row for row in task_assignments if not row.get("suspended_by_leave")]
     staff_qualifications = []
     if staff:
@@ -2472,6 +2458,12 @@ def validate_roster(
 ) -> dict:
     """Run the complete fresh Phase 4+5 ruleset for one roster version."""
     snapshot = load_snapshot(client, facility_id, roster_version_id)
+    return validate_snapshot(snapshot, client=client, persist=persist, validated_by=validated_by)
+
+
+def validate_snapshot(snapshot: RosterSnapshot, *, client=None, persist=False, validated_by=None) -> dict:
+    """Run the same checks on a loaded roster or an in-memory trial fixture."""
+    roster_version_id = snapshot.roster_version_id
     violations = evaluate_core_constraints(snapshot)
     if not any(row.get("is_working", True) for row in snapshot.shifts):
         violations.append(_violation(

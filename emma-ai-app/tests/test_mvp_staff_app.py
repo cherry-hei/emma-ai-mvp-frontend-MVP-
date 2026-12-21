@@ -141,6 +141,7 @@ class _Query:
 class _Result:
     def __init__(self, data):
         self.data = data
+        self.count = len(data)
 
 
 class _Fake:

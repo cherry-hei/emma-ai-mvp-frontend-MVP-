@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from . import audit
 from ..constants import AssignmentStatus, OverrideAction, PublishEvent, RosterStatus
 from ..models import RosterCell, RosterGrid, RosterRow, ShiftDef, StaffLite
-from ._common import as_date, assignments_for_shifts
+from ._common import as_date, assignments_for_shifts, version_rows
 from .organisations import org_id_for
 
 
@@ -34,7 +34,11 @@ def _latest_version(client, facility_id: str, period_id: str | None = None,
     explicit ``version_id`` for a specific option."""
     if version_id:
         # SQL: select * from roster_versions where id = :version_id
-        rows = client.table("roster_versions").select("*").eq("id", version_id).execute().data
+        query = (client.table("roster_versions").select("*")
+                 .eq("facility_id", facility_id).eq("id", version_id))
+        if period_id:
+            query = query.eq("period_id", period_id)
+        rows = query.execute().data
         return rows[0] if rows else None
     # SQL: select * from roster_versions
     #      where facility_id = :facility_id
@@ -67,7 +71,7 @@ def get_roster_grid(client, facility_id: str, period_id: str | None = None, *,
         period = p[0] if p else None
 
     # SQL: select * from shifts where roster_version_id = :version_id
-    shifts = client.table("shifts").select("*").eq("roster_version_id", ver["id"]).execute().data
+    shifts = version_rows(client, facility_id, ver["id"])
     shift_by_id = {s["id"]: s for s in shifts}
     shift_ids = list(shift_by_id)
 
@@ -462,8 +466,7 @@ def notify_published(client, facility_id: str, roster_version_id: str) -> list[d
     from . import notifications as notify        # local: keeps the graph acyclic
 
     # SQL: select id, date from shifts where roster_version_id = :roster_version_id
-    shifts = (client.table("shifts").select("id,date")
-              .eq("roster_version_id", roster_version_id).execute().data or [])
+    shifts = version_rows(client, facility_id, roster_version_id, select="id,date")
     if not shifts:
         return []
 

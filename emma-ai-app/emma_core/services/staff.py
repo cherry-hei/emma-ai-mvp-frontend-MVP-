@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date as Date
 
 from ..shifttime import paid_minutes
-from ._common import assignments_for_shifts
+from ._common import assignments_for_shifts, version_rows
 
 LEAVE_CODES = {"AL", "SL", "DSL"}   # non-working leave shift codes
 
@@ -56,8 +56,7 @@ def _roster_stats(client, facility_id: str) -> dict:
         return stats
     stats["version_id"] = ver["id"]
     # SQL: select * from shifts where roster_version_id = :version_id
-    shifts = (client.table("shifts").select("*")
-              .eq("roster_version_id", ver["id"]).execute().data)
+    shifts = version_rows(client, facility_id, ver["id"])
     shift_by = {s["id"]: s for s in shifts}
     assigns = []
     if shift_by:

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from ..constants import PlanMode
 from ._common import (
-    as_date, assignments_for_shifts, fetch_in, operative_version, resolve_period,
+    as_date, assignments_for_shifts, fetch_in, operative_version, resolve_period, version_rows,
 )
 from .compliance import EXTERNAL_TYPES, minute_ratio_series, ratio_series
 
@@ -23,10 +23,9 @@ def _context(client, facility_id: str, period_id: str | None):
     return period, operative_version(client, facility_id, period["id"])
 
 
-def _roster_rows(client, version_id: str) -> tuple[dict[str, dict], list[dict]]:
+def _roster_rows(client, facility_id: str, version_id: str) -> tuple[dict[str, dict], list[dict]]:
     # SQL: select * from shifts where roster_version_id = :version_id
-    shifts = (client.table("shifts").select("*")
-              .eq("roster_version_id", version_id).execute().data)
+    shifts = version_rows(client, facility_id, version_id)
     if not shifts:
         return {}, []
     by_id = {s["id"]: s for s in shifts}
@@ -54,7 +53,7 @@ def conflict_rate(client, facility_id: str, period_id: str | None = None) -> dic
     if not version:
         return {"period_id": None, "assignments": 0, "hard_violations": 0,
                 "conflict_rate_pct": 0.0, "by_rule": []}
-    _, assigns = _roster_rows(client, version["id"])
+    _, assigns = _roster_rows(client, facility_id, version["id"])
     # SQL: select rule_code, severity, resolved from violation_log
     #      where facility_id = :facility_id and roster_version_id = :version_id
     # (the hard/unresolved filter and per-rule tally are done in Python below)
@@ -80,7 +79,7 @@ def shift_fairness(client, facility_id: str, period_id: str | None = None) -> di
     if not version:
         return {"period_id": None, "eligible_staff": 0, "by_shift_type": []}
 
-    by_id, assigns = _roster_rows(client, version["id"])
+    by_id, assigns = _roster_rows(client, facility_id, version["id"])
     # SQL: select id, rank, employment_type, status, created_at from staff
     #      where facility_id = :facility_id and status = 'active'
     # (the "on the books before the period opened, not external" eligibility test is
@@ -163,12 +162,12 @@ def ai_acceptance(client, facility_id: str, period_id: str | None = None) -> dic
     ai_assignments = 0
     if ai_versions:
         newest = max(ai_versions, key=lambda v: v["created_at"])
-        _, ai_assigns = _roster_rows(client, newest["id"])
+        _, ai_assigns = _roster_rows(client, facility_id, newest["id"])
         ai_assignments = len(ai_assigns)
 
     total_assignments = 0
     if version:
-        _, assigns = _roster_rows(client, version["id"])
+        _, assigns = _roster_rows(client, facility_id, version["id"])
         total_assignments = len(assigns)
 
     return {
@@ -196,7 +195,7 @@ def external_workforce(client, facility_id: str, period_id: str | None = None) -
                 "agency_shifts": 0, "dependency_pct": 0.0, "agency_cost": 0,
                 "by_role": []}
 
-    by_id, assigns = _roster_rows(client, version["id"]) if version else ({}, [])
+    by_id, assigns = _roster_rows(client, facility_id, version["id"]) if version else ({}, [])
     # SQL: select id, rank, employment_type from staff where facility_id = :facility_id
     staff = {s["id"]: s for s in (
         client.table("staff").select("id,rank,employment_type")
@@ -330,7 +329,7 @@ def task_completion(client, facility_id: str, period_id: str | None = None) -> d
     if not version:
         return empty
 
-    by_id, assigns = _roster_rows(client, version["id"])
+    by_id, assigns = _roster_rows(client, facility_id, version["id"])
     assignment_ids = [str(a["id"]) for a in assigns if a.get("id")]
     if not assignment_ids:
         return {**empty, "period_id": period["id"]}

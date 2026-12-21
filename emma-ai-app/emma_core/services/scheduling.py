@@ -21,7 +21,7 @@ from ..constants import can_cover_rank
 from ..db import get_service_client
 from ..errors import TaskEligibilityError
 from ..shifttime import day_spans, duty_spans, hong_kong_clock, to_minutes
-from ._common import assignments_for_shifts
+from ._common import assignments_for_shifts, version_rows
 from .organisations import org_id_for
 
 PHASE4_RULE_CODES = ("task_eligibility", "event_staffing", "floor_coverage")
@@ -1693,9 +1693,7 @@ def validate_roster_rules(
     if not versions:
         raise ValueError("roster version not found")
 
-    shifts = (client.table("shifts").select("*")
-              .eq("facility_id", facility_id)
-              .eq("roster_version_id", roster_version_id).execute().data)
+    shifts = version_rows(client, facility_id, roster_version_id)
     shifts_by_id = {row["id"]: row for row in shifts}
     assignments = []
     if shifts_by_id:
@@ -1728,9 +1726,7 @@ def validate_roster_rules(
                 )
                 sync_assignment_tasks(
                     client, facility_id, assignment, shift, task_by_label)
-    task_rows = (client.table("task_assignments").select("*")
-                 .eq("facility_id", facility_id)
-                 .eq("roster_version_id", roster_version_id).execute().data)
+    task_rows = version_rows(client, facility_id, roster_version_id, table="task_assignments")
     task_rows = [row for row in task_rows if not row.get("suspended_by_leave")]
     qualification_rows = []
     if staff_by_id:
