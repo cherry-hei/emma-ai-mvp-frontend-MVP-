@@ -16,7 +16,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 ROOT = Path(__file__).resolve().parents[2]
-MODELS = ("global.moonshotai.kimi-k3", "global.xai.grok-4.7")
+MODELS = ("global.moonshotai.kimi-k3.1", "global.moonshotai.kimi-k3", "global.xai.grok-4.7")
 SAFE_ENV = {"APP_ENV", "BEDROCK_ENABLED", "BEDROCK_REGION", "BEDROCK_MODEL_ID",
             "AI_SYNTHETIC_FACILITY_IDS", "CORS_ORIGINS", "CORS_ORIGIN_REGEX"}
 

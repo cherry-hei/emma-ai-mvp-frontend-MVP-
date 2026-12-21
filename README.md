@@ -156,9 +156,12 @@ has been confirmed synthetic. An empty list disables external models for every
 tenant, even when Bedrock is enabled. Real-data tenants must stay off this list.
 The deployment workflow checks this setting before running migrations.
 
-Set `BEDROCK_MODEL_ID=global.moonshotai.kimi-k3` for Kimi K3. The policy's
-`MODEL_ID` is `moonshotai.kimi-k3`; its `INFERENCE_PROFILE_ID` is
-`global.moonshotai.kimi-k3`. Grok uses `xai.grok-4.7` and `global.xai.grok-4.7`.
+For Kimi K3.1 Pro, set the GitHub Actions variable `BEDROCK_MODEL_ID` to
+`global.moonshotai.kimi-k3.1`. Use the same value for `INFERENCE_PROFILE_ID`
+and `moonshotai.kimi-k3.1` for the IAM policy's `MODEL_ID`. Grant access before
+switching profiles. Verify a synthetic answer's `metrics.model_id` after deploy.
+Keep the previous K3 profile (`global.moonshotai.kimi-k3`) available for rollback
+until the new model passes the live checks.
 Kimi uses InvokeModel with reasoning disabled for these short explanations.
 It does not accept the temperature parameter used by the Grok Converse route.
 

@@ -53,13 +53,16 @@ def test_preflight_connection_is_read_only_and_does_not_print_connection_errors(
 
 
 def test_bedrock_plan_uses_only_target_scoped_policies_and_keeps_release_gated():
-    plan = bedrock.prepare("arn:aws:ecs:ap-southeast-1:123456789012:service/default/emma-api", "emma-runtime", "global.moonshotai.kimi-k3", [])
+    model = "global.moonshotai.kimi-k3.1"
+    plan = bedrock.prepare("arn:aws:ecs:ap-southeast-1:123456789012:service/default/emma-api", "emma-runtime", model, [])
+    assert plan["workflow_variables"]["BEDROCK_MODEL_ID"] == model
     assert plan["resources_changed"] is False
     assert plan["workflow_variables"]["AI_SYNTHETIC_FACILITY_IDS"] == ""
     assert any("synthetic facility IDs" in value for value in plan["blockers"])
     assert plan["deployer_passrole_policy"]["Statement"][0]["Resource"] == "arn:aws:iam::123456789012:role/emma-runtime"
     resources = plan["runtime_policy"]["Statement"][0]["Resource"]
-    assert "arn:aws:bedrock:*::foundation-model/moonshotai.kimi-k3" in resources
+    assert "arn:aws:bedrock:*::foundation-model/moonshotai.kimi-k3.1" in resources
+    assert f"arn:aws:bedrock:ap-southeast-1:123456789012:inference-profile/{model}" in resources
     assert not any(value.endswith("/*") for value in resources)
     assert plan["local_migrations"][-1]["file"].startswith("20261221000028")
 

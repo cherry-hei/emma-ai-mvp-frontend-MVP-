@@ -58,8 +58,9 @@ def test_an_incomplete_or_blocked_answer_falls_back_safely():
     assert result.degraded
 
 
+@pytest.mark.parametrize("model", ["global.moonshotai.kimi-k3.1", "global.moonshotai.kimi-k3"])
 @pytest.mark.parametrize("finish", ["stop", "length", "content_filter", "ThrottlingException"])
-def test_kimi_uses_bounded_non_reasoning_requests_and_rejects_incomplete_output(finish):
+def test_kimi_uses_bounded_non_reasoning_requests_and_rejects_incomplete_output(model, finish):
     class KimiRuntime:
         def invoke_model(self, **kwargs):
             self.request = kwargs
@@ -75,12 +76,12 @@ def test_kimi_uses_bounded_non_reasoning_requests_and_rejects_incomplete_output(
 
     runtime = KimiRuntime()
     provider = ai_gateway.BedrockProvider(
-        region="ap-southeast-1", model="global.moonshotai.kimi-k3", client=runtime
+        region="ap-southeast-1", model=model, client=runtime
     )
     result = ai_gateway.Gateway([provider, ai_gateway.OfflineProvider()], attempts=1, max_tokens=400).complete(
         system="Use only evidence", prompt="STAFF_1 eligible=true"
     )
-    assert runtime.request["modelId"] == "global.moonshotai.kimi-k3"
+    assert runtime.request["modelId"] == model
     request = json.loads(runtime.request["body"])
     assert request["max_tokens"] == 400
     assert request["reasoning_effort"] == "none"
@@ -96,7 +97,7 @@ def test_kimi_uses_bounded_non_reasoning_requests_and_rejects_incomplete_output(
 
 
 def test_kimi_roster_check_sends_only_totals_and_preserves_the_verdict(monkeypatch):
-    model = "global.moonshotai.kimi-k3"
+    model = "global.moonshotai.kimi-k3.1"
     calls = []
     violations = [{"severity": "hard", "staff_id": "private-id", "message": "private note"}] * 90
     monkeypatch.setattr(ai_compliance.validation_svc, "validate_roster",

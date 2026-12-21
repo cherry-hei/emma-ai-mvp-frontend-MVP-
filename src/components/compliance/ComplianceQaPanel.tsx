@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from '@/components/layout/AuthContext'
 import { api } from '@/lib/api'
+import { modelName, providerLabel } from '@/lib/ai-model'
 import type { AiStatus, ComplianceQaAnswer, PeriodOut, Unit, VersionOut } from '@/lib/apiTypes'
 
 const PINK = '#E8187A'
@@ -40,7 +41,7 @@ export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersi
   const period = rosters.find(row => row.version.id === rosterVersionId)?.period
   const date = selectedDate ?? (initialDate || period?.period_start || '')
   const modelAvailable = status?.bedrock_enabled === true || status?.providers?.includes('vertex') === true
-  const configuredModel = status?.model_id === 'global.moonshotai.kimi-k3' ? 'Kimi K3' : status?.model_id || 'AI'
+  const configuredModel = modelName(status?.model_id)
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState<ComplianceQaAnswer | null>(null)
   const [busy, setBusy] = useState(false)
@@ -267,8 +268,7 @@ export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersi
             </div>
             <div className="border-t border-white/10 pt-3 text-[9px] text-slate-400">
               {answer.explained && !answer.degraded
-                ? (answer.provider === 'bedrock' && answer.metrics?.model_id === 'global.moonshotai.kimi-k3'
-                  ? 'Kimi K3 · Amazon Bedrock' : answer.provider)
+                ? providerLabel(answer.provider, answer.metrics?.model_id)
                 : (isZH ? '只用規則檢查' : 'Rules only')}
             </div>
           </div>
