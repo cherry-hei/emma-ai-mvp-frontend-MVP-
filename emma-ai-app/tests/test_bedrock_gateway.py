@@ -127,4 +127,6 @@ def test_kimi_roster_check_sends_only_totals_and_preserves_the_verdict(monkeypat
     assert result.verdict == "not_compliant" and result.facts["violations"] == violations
     assert len(calls) == 1 and "private" not in str(calls[0])
     assert "Traditional Chinese" in calls[0][0]["content"]
-    assert calls[0][1]["content"].endswith("Evidence: {'hard_count': 90, 'soft_count': 0}")
+    prompt = json.loads(calls[0][1]["content"])
+    assert prompt["verdict"] == "not_compliant"
+    assert prompt["evidence"] == {"hard_count": 90, "soft_count": 0}

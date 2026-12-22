@@ -117,6 +117,26 @@ def test_a_passing_day_reads_as_compliant(ratio_check, question, text, language)
     assert question not in provider.prompts[-1]
 
 
+def test_english_roster_explanation_uses_only_the_computed_result(monkeypatch):
+    monkeypatch.setitem(qa.CHECKS, "roster_validation", lambda *_: (
+        "compliant", {"hard_count": 0, "soft_count": 0, "violations": []}))
+    valid = json.dumps({"verdict": "compliant", "answer": "No hard violations were found."})
+    provider = _Says(valid, valid + valid, '{"answer":"有違規","verdict":"compliant"}')
+    gateway = qa.ai_gateway.Gateway([provider], attempts=1)
+
+    def ask():
+        return qa.ask(None, "trial", "Does the roster have any hard violations?",
+                      roster_version_id="draft", gateway=gateway)
+
+    assert ask().explained
+    assert "English" in provider.systems[0]
+    assert json.loads(provider.prompts[0])["verdict"] == "compliant"
+    for reason in ("missing or invalid model answer", "expected an English explanation"):
+        result = ask()
+        assert result.rejected == [reason]
+        assert not result.explained and "publish" not in result.text
+
+
 def test_a_shortfall_is_quantified_from_the_evidence(ratio_check):
     ratio_check("not_compliant", SHORTFALL)
     answer = qa.ask(None, "home-b", "staffing ratio", on_date=date(2026, 9, 20),
