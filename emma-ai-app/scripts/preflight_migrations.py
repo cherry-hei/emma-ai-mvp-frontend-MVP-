@@ -29,7 +29,7 @@ CHECKS: list[tuple[str, str, str, str]] = [
         select 1 where not has_function_privilege(
             'service_role', 'public.publish_roster_version(uuid,uuid,uuid)', 'execute'
         ) or exists (
-            select 1 from (values ('roster_periods'), ('roster_versions'), ('roster_validation_runs')) t(name)
+            select 1 from (values ('facilities'), ('roster_periods'), ('roster_versions'), ('roster_validation_runs')) t(name)
             where not has_table_privilege('service_role', 'public.' || name, 'select')
                or not has_table_privilege('service_role', 'public.' || name, 'update')
         ) or exists (

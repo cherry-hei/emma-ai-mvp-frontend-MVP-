@@ -517,13 +517,18 @@ export function RealRosterBoard() {
     try {
       const result = await api.validateRoster(vid)
       if (gridRequest !== gridRequestRef.current) return
-      const review = reviewNotes(result.naac_review, isZH)
       if (!result.passes || result.roster_version_id !== vid) {
         setPublishError(isZH ? '請先檢視此方案的驗證結果。' : 'Review the validation result for this option first.')
         return
       }
-      if (review.length && !window.confirm([...review, isZH ? '確認已檢視並繼續發佈？' : 'Reviewed these items and ready to publish?'].join('\n'))) return
-      await api.publish(vid, result.naac_review ? result.input_digest : null)
+      if (result.naac_review) {
+        setAiOpen(false)
+        setRuleReviewOpen(true)
+        if (versionId === vid) await loadGrid(periodId, vid)
+        else setVersionId(vid)
+        return
+      }
+      await api.publish(vid)
       if (gridRequest !== gridRequestRef.current) return
       setPublishedIds((prev) => new Set(prev).add(vid))
       await refresh()
@@ -1102,6 +1107,7 @@ export function RealRosterBoard() {
         <AiOptionsModal
           options={aiOptions} loading={aiLoading} status={aiStatus} error={aiError}
           publishError={publishError} periodLabel={periodLabel} isZH={isZH}
+          reviewFirst={!!validation?.naac_review}
           publishingId={publishingId} publishedIds={publishedIds}
           onPublish={canPublish ? handlePublishOption : undefined} onClose={() => setAiOpen(false)}
         />

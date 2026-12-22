@@ -223,7 +223,8 @@ def publish(version_id: str, ctx: AuthCtx = Depends(get_ctx), reviewed_digest: s
             )
     svc.publish_version(
         service_client, facility_id=ctx.facility_id, roster_version_id=version_id,
-        created_by=ctx.profile_id, reviewed_digest=reviewed_digest,
+        created_by=ctx.profile_id,
+        reviewed_digest=reviewed_digest if validation.get("naac_review") is not None else None,
         validation_run_id=validation.get("validation_run_id"),
     )
     # After the write, so we never log a publish that rolled back.

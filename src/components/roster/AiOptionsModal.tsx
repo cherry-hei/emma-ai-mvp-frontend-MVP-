@@ -27,6 +27,7 @@ export interface AiOptionsModalProps {
   publishError?: string
   periodLabel?: string
   isZH: boolean
+  reviewFirst?: boolean
   publishingId: string
   publishedIds: Set<string>
   onPublish?: (versionId: string) => void
@@ -35,7 +36,7 @@ export interface AiOptionsModalProps {
 
 export function AiOptionsModal({
   options, loading, status, error, publishError, periodLabel, isZH,
-  publishingId, publishedIds, onPublish, onClose,
+  reviewFirst, publishingId, publishedIds, onPublish, onClose,
 }: AiOptionsModalProps) {
   const meta = planMeta(isZH)
   const L = {
@@ -46,7 +47,7 @@ export function AiOptionsModal({
     agency: isZH ? '外判' : 'Agency',
     ot: isZH ? '超時' : 'OT',
     gap: isZH ? '人手缺口' : 'Coverage gap',
-    publish: isZH ? '發佈此方案' : 'Publish this option',
+    publish: reviewFirst ? (isZH ? '檢視此方案' : 'Review this option') : (isZH ? '發佈此方案' : 'Publish this option'),
     published: isZH ? '✓ 已發佈' : '✓ Published',
     notPublishable: isZH ? '未達發佈標準' : 'Below publish threshold',
     close: isZH ? '關閉' : 'Close',

@@ -133,6 +133,7 @@ class RosterSnapshot:
     roi_settings: dict | None = None
     adjacent_cells: tuple[dict, ...] = ()
     has_next_published: bool = False
+    adjacent_revisions: tuple[dict, ...] = ()
 
     @property
     def period_days(self) -> int:
@@ -2046,7 +2047,7 @@ def _snapshot_digest(snapshot: RosterSnapshot) -> str:
     if snapshot.facility.get("code") == "NAAC":
         payload["naac_rules"] = naac_rules.VERSION
     for item in fields(snapshot):
-        if item.name in {"adjacent_cells", "has_next_published"} and not getattr(snapshot, item.name):
+        if item.name in {"adjacent_cells", "has_next_published", "adjacent_revisions"} and not getattr(snapshot, item.name):
             continue
         if item.name in {"facility_id", "roster_version_id"}:
             continue
@@ -2134,7 +2135,7 @@ def _load_prior_nights(
     ]
 
 
-def adjacent_naac_cells(client, facility_id, start, end):
+def adjacent_naac_cells(client, facility_id, start, end, *, revisions=None):
     """Read only the adjacent published cycles. Never borrow a draft's cells."""
     cells = []
     has_next = False
@@ -2146,7 +2147,7 @@ def adjacent_naac_cells(client, facility_id, start, end):
                    .eq("facility_id", facility_id).eq(column, str(edge)).execute().data)
         if not periods:
             continue
-        versions = (client.table("roster_versions").select("id")
+        versions = (client.table("roster_versions").select("id,status,content_updated_at")
                     .eq("facility_id", facility_id).eq("status", "published")
                     .in_("period_id", [p["id"] for p in periods]).execute().data)
         if not versions:
@@ -2155,9 +2156,9 @@ def adjacent_naac_cells(client, facility_id, start, end):
             has_next = True
         if len(versions) != 1:
             raise ValueError("Ambiguous published NAAC roster at period boundary")
-        shifts = (client.table("shifts").select("id,date,shift_type,is_working")
-                  .eq("facility_id", facility_id).eq("roster_version_id", versions[0]["id"])
-                  .gte("date", str(lo)).lte("date", str(hi)).execute().data)
+        version = versions[0]
+        shifts = version_rows(client, facility_id, version["id"], version=version,
+                              select="id,date,shift_type,is_working", start=lo, end=hi)
         by_id = {row["id"]: row for row in shifts}
         assignments = assignments_for_shifts(client, list(by_id), facility_id=facility_id,
                                               select="id,shift_id,staff_id,status,tasks")
@@ -2165,6 +2166,9 @@ def adjacent_naac_cells(client, facility_id, start, end):
             if row.get("staff_id") and row.get("status") != "cancelled":
                 cells.append({**by_id[row["shift_id"]], "staff_id": row["staff_id"],
                               "tasks": [str(t).upper() for t in row.get("tasks") or ()]})
+        check_revision(client, facility_id, version)
+        if revisions is not None:
+            revisions.append({"id": version["id"], "revision": version["content_updated_at"]})
     return tuple(cells), has_next
 
 
@@ -2345,8 +2349,11 @@ def load_snapshot(client, facility_id: str, roster_version_id: str) -> RosterSna
         .data
     )
     adjacent, has_next = (), False
+    revisions = []
     if facility.get("code") == "NAAC":
-        adjacent, has_next = adjacent_naac_cells(client, facility_id, period_start, period_end)
+        adjacent, has_next = adjacent_naac_cells(
+            client, facility_id, period_start, period_end, revisions=revisions,
+        )
     check_revision(client, facility_id, version)
     return RosterSnapshot(
         facility_id=facility_id,
@@ -2377,7 +2384,7 @@ def load_snapshot(client, facility_id: str, roster_version_id: str) -> RosterSna
         prior_night_assignments=tuple(
             _load_prior_nights(client, facility_id, period_start)
         ),
-        adjacent_cells=adjacent, has_next_published=has_next,
+        adjacent_cells=adjacent, has_next_published=has_next, adjacent_revisions=tuple(revisions),
         roi_settings=roi_rows[0] if roi_rows else None,
     )
 
@@ -2448,6 +2455,7 @@ def _persist_run(
             "hard_violation_count": hard_count,
             "soft_violation_count": soft_count,
             "summary_json": {
+                "adjacent_revisions": list(snapshot.adjacent_revisions),
                 "violation_count": len(violations),
                 "ratio_checks": len(ratio_rows),
                 "ratio_breaches": sum(

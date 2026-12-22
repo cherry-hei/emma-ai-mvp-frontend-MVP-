@@ -79,6 +79,29 @@ def test_a_manager_cannot_enable_external_ai_for_an_unlisted_tenant(monkeypatch)
         app.dependency_overrides.update(original)
 
 
+def test_only_published_neighbours_are_bound_to_the_naac_review():
+    from datetime import date
+    from emma_core.services.validation import adjacent_naac_cells
+
+    db = FakeSupabase()
+    db.data["roster_periods"] = [
+        dict(id="before", facility_id="f", period_end="2026-12-20"),
+        dict(id="after", facility_id="f", period_start="2027-02-01"),
+    ]
+    db.data["roster_versions"] = [
+        dict(id="a", facility_id="f", period_id="before", status="published", content_updated_at="first"),
+        dict(id="b", facility_id="f", period_id="after", status="draft", content_updated_at="second"),
+    ]
+    start, end = date(2026, 12, 21), date(2027, 1, 31)
+    revisions = []
+    assert adjacent_naac_cells(db, "f", start, end, revisions=revisions) == ((), False)
+    assert revisions == [{"id": "a", "revision": "first"}]
+    db.data["roster_versions"][1]["status"] = "published"
+    revisions = []
+    assert adjacent_naac_cells(db, "f", start, end, revisions=revisions) == ((), True)
+    assert revisions[-1] == {"id": "b", "revision": "second"}
+
+
 def test_large_roster_is_complete_and_scoped(monkeypatch):
     db = FakeSupabase()
     db.data["roster_versions"] = [dict(id="v", facility_id="f", content_updated_at="initial")]
