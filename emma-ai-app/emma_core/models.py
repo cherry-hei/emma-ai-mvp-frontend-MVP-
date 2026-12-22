@@ -372,7 +372,22 @@ class OptionScoreOut(BaseModel):
     violations: list[ViolationOut] = Field(default_factory=list)
 
 
+class RecoveryDay(BaseModel):
+    staff_id: str
+    date: Date
+    shift_type: str
+
+
+class NaacReview(BaseModel):
+    period_days: int
+    ratio_days: int
+    floor_rules_configured: bool
+    recovery_count: int
+
+
 class ValidationOut(BaseModel):
+    naac_review: NaacReview | None = None
+    pending_recovery: list[RecoveryDay] = Field(default_factory=list)
     model_config = ConfigDict(extra="ignore")
     roster_version_id: str
     method: str

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from '@/components/layout/AuthContext'
 import { api } from '@/lib/api'
+import { reviewNotes } from '@/lib/naac-review'
 import { modelName, providerLabel } from '@/lib/ai-model'
 import type { AiStatus, ComplianceQaAnswer, PeriodOut, Unit, VersionOut } from '@/lib/apiTypes'
 
@@ -98,8 +99,13 @@ export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersi
   const invalidDate = !date || !!period && (date < period.period_start || date > period.period_end)
   const canAsk = (intent: string) => !!scope && !busy && (intent === 'thresholds' || (!!period && !invalidDate))
 
-  const factRows = useMemo(() => answer ? Object.entries(answer.facts || {}) : [], [answer])
+  const notes = reviewNotes(answer?.facts.naac_review, isZH)
+  const factRows = useMemo(() => answer
+    ? Object.entries(answer.facts || {}).filter(([key]) => key !== 'naac_review') : [], [answer])
   const verdictLabel = (value: string) => {
+    if (answer?.intent === 'roster_validation' && value === 'compliant') {
+      return isZH ? '未發現硬性違規' : 'No hard violations found'
+    }
     const zh: Record<string, string> = { compliant: '合規', not_compliant: '不合規', no_data: '未有資料', unsupported: '暫不支援', needs_detail: '需要更多資料' }
     const en: Record<string, string> = { compliant: 'Compliant', not_compliant: 'Not compliant', no_data: 'No data', unsupported: 'Unsupported', needs_detail: 'Needs detail' }
     return (isZH ? zh : en)[value] || value
@@ -248,6 +254,11 @@ export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersi
               <span className="text-[9px] text-slate-400">{answer.intent}</span>
             </div>
             <p className="text-sm leading-7 text-white">{answer.answer}</p>
+            {notes.length > 0 && (
+              <div className="rounded-xl bg-amber-400/10 p-3 text-xs leading-5 text-amber-100">
+                {notes.map(note => <p key={note}>{note}</p>)}
+              </div>
+            )}
             {explain && !answer.explained && (answer.verdict === 'compliant' || answer.verdict === 'not_compliant') && (
               <div className="rounded-xl border border-amber-400/25 bg-amber-400/10 p-3 text-[10px] leading-relaxed text-amber-200">
                 {isZH ? 'AI解釋現時不可用或被安全檢查拒絕；以上答案直接來自deterministic evidence。' : 'AI wording was unavailable or rejected by a safety check. The answer above comes directly from deterministic evidence.'}

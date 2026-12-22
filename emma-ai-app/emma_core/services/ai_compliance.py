@@ -168,6 +168,7 @@ def _validation_facts(client, facility_id: str, version_id: str) -> tuple[str, d
     violations = result.get("violations") or []
     hard = [v for v in violations if v.get("severity", "hard") == "hard"]
     return ("compliant" if not hard else "not_compliant"), {
+        **({"naac_review": result["naac_review"]} if result.get("naac_review") else {}),
         "roster_version_id": version_id, "violations": violations,
         "hard_count": len(hard), "soft_count": len(violations) - len(hard),
         "ratio_checks": result.get("ratio_checks") or [],

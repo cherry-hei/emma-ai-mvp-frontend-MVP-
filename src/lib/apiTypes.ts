@@ -329,7 +329,16 @@ export interface CompareOptionsResponse {
   options: OptionScoreOut[]
 }
 
+export interface NaacReview {
+  period_days: number
+  ratio_days: number
+  floor_rules_configured: boolean
+  recovery_count: number
+}
+
 export interface ValidationOut {
+  naac_review?: NaacReview | null
+  pending_recovery?: { staff_id: string; date: string; shift_type: string }[]
   roster_version_id: string
   method: string
   passes: boolean
@@ -518,7 +527,7 @@ export interface ComplianceQaAnswer {
   intent: string
   verdict: 'compliant' | 'not_compliant' | 'no_data' | 'unsupported' | 'needs_detail'
   answer: string
-  facts: Record<string, unknown>
+  facts: Record<string, unknown> & { naac_review?: NaacReview }
   missing: string[]
   provider?: string | null
   explained: boolean

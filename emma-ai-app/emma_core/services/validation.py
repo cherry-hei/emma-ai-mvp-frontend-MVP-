@@ -511,6 +511,25 @@ def _resident_rows_by_date(snapshot: RosterSnapshot) -> dict[str, list[dict]]:
     return by_date
 
 
+def _naac_ratio_days(snapshot: RosterSnapshot, rows: list[dict]) -> int:
+    """Count days with checks and recorded denominators, including explicit zeroes."""
+    residents = _resident_rows_by_date(snapshot)
+    rules = {rule["id"]: rule for rule in snapshot.ratio_rules if rule.get("id")}
+    checked = {row["date"] for row in rows}
+    for row in rows:
+        rule = rules.get(row.get("rule_id"))
+        if rule is None:
+            checked.discard(row["date"])
+        elif rule.get("ratio_residents_per_staff") is not None and not any(
+            count.get("resident_count") is not None
+            and (not rule.get("unit_id") or str(count.get("unit_id")) == str(rule["unit_id"]))
+            and (not rule.get("care_level") or count.get("care_level") == rule["care_level"])
+            for count in residents.get(row["date"], ())
+        ):
+            checked.discard(row["date"])
+    return len(checked)
+
+
 def evaluate_swd_ratios(snapshot: RosterSnapshot) -> tuple[list[dict], list[dict]]:
     """Return (violations, audit-grade minute rows) for every roster day."""
     shift_by_id = {row["id"]: row for row in snapshot.shifts if row.get("is_working", True)}
@@ -566,7 +585,9 @@ def evaluate_swd_ratios(snapshot: RosterSnapshot) -> tuple[list[dict], list[dict
     return violations, rows
 
 
-def evaluate_night_rules(snapshot: RosterSnapshot) -> list[dict]:
+def evaluate_night_rules(
+    snapshot: RosterSnapshot, *, pending: set[tuple[str, str, str]] | None = None,
+) -> list[dict]:
     policy, rule_id, severity = _rule_config(
         snapshot,
         "night_chain",
@@ -631,6 +652,9 @@ def evaluate_night_rules(snapshot: RosterSnapshot) -> list[dict]:
                         continue
                     actual = {str(s.get("shift_type") or "").upper() for s in by_day.get(target, ())}
                     if target > snapshot.period_end and not snapshot.has_next_published:
+                        if naac and pending is not None:
+                            for required_code in expected:
+                                pending.add((target.isoformat(), staff_id, required_code))
                         continue
                     if naac and code.endswith("#"):
                         expected = {"O", "O,", "DO", "OFF"}
@@ -2474,7 +2498,8 @@ def validate_snapshot(snapshot: RosterSnapshot, *, client=None, persist=False, v
         ))
     ratio_violations, ratio_rows = evaluate_swd_ratios(snapshot)
     violations.extend(ratio_violations)
-    violations.extend(evaluate_night_rules(snapshot))
+    pending: set[tuple[str, str, str]] = set()
+    violations.extend(evaluate_night_rules(snapshot, pending=pending))
     violations.extend(evaluate_sequence_rules(snapshot))
     violations.extend(evaluate_naac_staffing(snapshot))
     violations.extend(evaluate_agency_rules(snapshot))
@@ -2520,7 +2545,20 @@ def validate_snapshot(snapshot: RosterSnapshot, *, client=None, persist=False, v
         "actual": row["min_actual"],
         "passes": row["passes"],
     } for row in ratio_rows]
+    review = {}
+    if snapshot.facility.get("code") == "NAAC":
+        review["pending_recovery"] = [
+            {"date": day, "staff_id": staff_id, "shift_type": code}
+            for day, staff_id, code in sorted(pending)
+        ]
+        review["naac_review"] = {
+            "period_days": snapshot.period_days,
+            "ratio_days": _naac_ratio_days(snapshot, ratio_rows),
+            "floor_rules_configured": bool(snapshot.floor_min_staffing_rules),
+            "recovery_count": len(pending),
+        }
     return {
+        **review,
         "roster_version_id": roster_version_id,
         "method": "deterministic-phase5",
         "passes": hard_count == 0,

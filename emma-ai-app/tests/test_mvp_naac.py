@@ -608,6 +608,42 @@ def test_missing_recovery_in_published_neighbour_and_anonymous_cover_block_publi
         assert _codes(evaluate_night_rules(snap)) == ["recovery_staff_required"]
 
 
+def test_naac_review_carries_rest_days_without_assuming_a_future_roster():
+    from emma_core.models import ValidationOut
+    from emma_core.services.validation import validate_snapshot
+
+    shifts, assignments = _roster((39, "G7N10"), (38, "A7#"))
+    assignments[1]["status"] = "cancelled"
+    snap = _naac_snapshot(shifts, assignments)
+    result = ValidationOut.model_validate(validate_snapshot(snap))
+    assert result.naac_review.model_dump() == {
+        "period_days": 42, "ratio_days": 0, "floor_rules_configured": False, "recovery_count": 2,
+    }
+    assert [(r.date.isoformat(), r.staff_id, r.shift_type) for r in result.pending_recovery] == [
+        (_day(40), "staff-1", "NO"), (_day(41), "staff-1", "O"),
+    ]
+    shifts[0]["shift_type"] = "A7#"
+    assert validate_snapshot(snap)["pending_recovery"] == [
+        {"staff_id": "staff-1", "date": _day(40), "shift_type": "O"},
+    ]
+    published = validate_snapshot(replace(snap, has_next_published=True))
+    assert not published["pending_recovery"]
+    assert "supervisor_day_off" in _codes(published["violations"])
+    assert "naac_review" not in validate_snapshot(replace(snap, facility={"code": "B"}))
+
+
+def test_ratio_days_require_matching_counts_but_allow_recorded_zero():
+    from emma_core.services.validation import _naac_ratio_days
+
+    rule = {"id": "rn", "unit_id": "1F", "care_level": "high", "ratio_residents_per_staff": 12}
+    snap = replace(_naac_snapshot([], []), ratio_rules=(rule,))
+    rows = [{"date": _day(i), "rule_id": "rn"} for i in (0, 0, 1)]
+    counts = {"date": _day(0), "unit_id": "1F", "care_level": "high", "resident_count": 0}
+    assert _naac_ratio_days(snap, rows) == 0
+    assert _naac_ratio_days(replace(snap, resident_counts=(dict(counts, unit_id="2F"),)), rows) == 0
+    assert _naac_ratio_days(replace(snap, resident_counts=(counts,)), rows) == 1
+
+
 def test_literal_rank_permissions_and_long_nights():
     from emma_core import naac_rules
     from emma_core.constants import Rank

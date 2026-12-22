@@ -101,7 +101,10 @@ def test_kimi_roster_check_sends_only_totals_and_preserves_the_verdict(monkeypat
     calls = []
     violations = [{"severity": "hard", "staff_id": "private-id", "message": "private note"}] * 90
     monkeypatch.setattr(ai_compliance.validation_svc, "validate_roster",
-                        lambda *args, **kwargs: {"violations": violations})
+                        lambda *args, **kwargs: {
+                            "violations": violations, "naac_review": {"recovery_count": 2},
+                            "pending_recovery": [{"staff_id": "private-id"}],
+                        })
     monkeypatch.setattr(ai_gateway.settings, "ai_synthetic_facility_ids", "synthetic")
     monkeypatch.setattr(ai_gateway.settings, "bedrock_enabled", True)
     monkeypatch.setattr(ai_gateway.settings, "bedrock_model_id", model)
@@ -125,6 +128,8 @@ def test_kimi_roster_check_sends_only_totals_and_preserves_the_verdict(monkeypat
     result = ask("synthetic")
     assert result.explained and result.metrics["model_id"] == model
     assert result.verdict == "not_compliant" and result.facts["violations"] == violations
+    assert result.facts["naac_review"] == {"recovery_count": 2}
+    assert "pending_recovery" not in result.facts
     assert len(calls) == 1 and "private" not in str(calls[0])
     assert "Traditional Chinese" in calls[0][0]["content"]
     prompt = json.loads(calls[0][1]["content"])

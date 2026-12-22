@@ -11,6 +11,7 @@ import type {
 } from '@/lib/apiTypes'
 import { useAuth } from '@/components/layout/AuthContext'
 import { canWrite } from '@/lib/permissions'
+import { reviewNotes } from '@/lib/naac-review'
 import { useLang } from '@/components/layout/LanguageContext'
 import { CreateShiftModal } from '@/components/modals/CreateShiftModal'
 import { moveRosterViewAnchor, datesForRosterView, exactPaidMinutes, formatExactMinutes, type RosterViewMode } from '@/lib/roster-ui'
@@ -297,6 +298,7 @@ export function RealRosterBoard() {
     } catch (e) {
       // A newer version or manual re-check supersedes this request.
       if (requestId !== validationRequestRef.current) return null
+      setValidation(null)
       throw e
     }
   }, [])
@@ -355,6 +357,10 @@ export function RealRosterBoard() {
   )
   const blockingCount = validation?.hard_violation_count ?? 0
   const warningCount = warningViolations.length + failingRatios.length
+  const notes = reviewNotes(validation?.naac_review, isZH)
+  const incompleteRatios = !!validation?.naac_review &&
+    validation.naac_review.ratio_days < validation.naac_review.period_days
+  const needsReview = warningCount > 0 || notes.length > 0
   const passingCheckCount = (validation?.ratio_checks ?? []).filter((item) => item.passes).length
   const blockingGroups = useMemo(() => groupViolations(blockingViolations), [blockingViolations])
   const warningGroups = useMemo(() => groupViolations(warningViolations), [warningViolations])
@@ -460,10 +466,11 @@ export function RealRosterBoard() {
 
   async function handlePublish() {
     if (!canPublish || !activeVersionId) return
-    if (!validation || blockingCount > 0) {
+    if (!validation || validation.roster_version_id !== activeVersionId || blockingCount > 0) {
       setRuleReviewOpen(true)
       return
     }
+    if (notes.length && !window.confirm([...notes, isZH ? '確認已檢視並繼續發佈？' : 'Reviewed these items and ready to publish?'].join('\n'))) return
     if (warningCount > 0 && !window.confirm(isZH
       ? `現時有${warningCount}項警告。規則引擎沒有阻止發佈；是否由院長確認後繼續？`
       : `There are ${warningCount} warnings. The rules engine does not block publishing; continue with manager confirmation?`)) return
@@ -498,6 +505,15 @@ export function RealRosterBoard() {
     if (!canPublish) return
     setPublishingId(vid); setPublishError('')
     try {
+      const gridRequest = gridRequestRef.current
+      const result = await api.validateRoster(vid)
+      if (gridRequest !== gridRequestRef.current) return
+      const review = reviewNotes(result.naac_review, isZH)
+      if (!result.passes || result.roster_version_id !== vid) {
+        setPublishError(isZH ? '請先檢視此方案的驗證結果。' : 'Review the validation result for this option first.')
+        return
+      }
+      if (review.length && !window.confirm([...review, isZH ? '確認已檢視並繼續發佈？' : 'Reviewed these items and ready to publish?'].join('\n'))) return
       await api.publish(vid)
       setPublishedIds((prev) => new Set(prev).add(vid))
       await refresh()
@@ -593,7 +609,7 @@ export function RealRosterBoard() {
             isZH ? '3 規則檢查' : '3 Rule check',
             isZH ? '4 批准發佈' : '4 Approve',
           ].map((step, index) => (
-            <div key={step} className={`rounded-lg border px-3 py-2 text-[10px] font-semibold ${index === 2 && validation ? (validation.passes ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-rose-200 bg-rose-50 text-rose-700') : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
+            <div key={step} className={`rounded-lg border px-3 py-2 text-[10px] font-semibold ${index === 2 && validation ? (validation.passes && needsReview ? 'border-amber-200 bg-amber-50 text-amber-800' : validation.passes ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-rose-200 bg-rose-50 text-rose-700') : 'border-slate-200 bg-slate-50 text-slate-600'}`}>
               {step}
             </div>
           ))}
@@ -745,12 +761,12 @@ export function RealRosterBoard() {
       {validation && (
         <div className="flex-shrink-0 border-b border-gray-200 bg-white px-5 py-2" aria-live="polite">
           <div className="flex min-h-8 flex-wrap items-center gap-2 text-xs">
-            <span className={`font-bold ${blockingCount > 0 ? 'text-rose-700' : warningCount > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+            <span className={`font-bold ${blockingCount > 0 ? 'text-rose-700' : needsReview ? 'text-amber-700' : 'text-emerald-700'}`}>
               {blockingCount > 0
                 ? (isZH ? '此草稿需要檢視' : 'This draft needs review')
-                : warningCount > 0
-                  ? (isZH ? '可以發佈，但請先檢視警告' : 'Publishable with warnings to review')
-                  : (isZH ? '已準備好發佈' : 'Ready to publish')}
+                : needsReview
+                  ? (isZH ? '發佈前請先檢視' : 'Review before publishing')
+                  : (isZH ? '未發現硬性違規' : 'No hard violations found')}
             </span>
             <span className="text-[10px] text-gray-400">{validation.method}</span>
             <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${blockingCount ? 'bg-rose-100 text-rose-700' : 'bg-gray-100 text-gray-500'}`}>
@@ -759,13 +775,16 @@ export function RealRosterBoard() {
             <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${warningCount ? 'bg-amber-100 text-amber-800' : 'bg-gray-100 text-gray-500'}`}>
               {isZH ? '警告類別' : 'Warning groups'} {warningGroups.length + ratioGroups.length}
             </span>
-            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-              {isZH ? '通過檢查' : 'Checks passed'} {passingCheckCount}
-            </span>
+            {!incompleteRatios && validation.ratio_checks.length > 0 && (
+              <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                {isZH ? '人手比例通過' : 'Ratio checks passed'} {passingCheckCount}/{validation.ratio_checks.length}
+              </span>
+            )}
             <button onClick={() => setRuleReviewOpen(true)} className="ml-auto rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[10px] font-bold text-slate-700 hover:bg-slate-50">
               {isZH ? '檢視規則' : 'Review rules'}
             </button>
           </div>
+          {notes.length > 0 && <p className="mt-1 text-xs text-amber-800">{notes.join(' ')}</p>}
         </div>
       )}
 
@@ -782,6 +801,22 @@ export function RealRosterBoard() {
             </div>
 
             <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+              {notes.length > 0 && (
+                <section className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+                  {notes.map(note => <p key={note}>{note}</p>)}
+                  {validation.pending_recovery?.map(item => {
+                    const person = grid?.rows.find(row => row.staff.id === item.staff_id)?.staff
+                    const name = isZH ? person?.name : person?.name_en || person?.name
+                    return (
+                      <div key={`${item.staff_id}-${item.date}-${item.shift_type}`} className="flex justify-between gap-3 border-t border-amber-200 pt-2">
+                        <span>{item.date}</span>
+                        <span>{name || (isZH ? '待核對員工' : 'Check staff record')}</span>
+                        <strong>{item.shift_type}</strong>
+                      </div>
+                    )
+                  })}
+                </section>
+              )}
               <section>
                 <div className="mb-2 flex items-center justify-between">
                   <h3 className="text-xs font-black uppercase tracking-wide text-rose-700">{isZH ? '必須處理' : 'Blocking'}</h3>
