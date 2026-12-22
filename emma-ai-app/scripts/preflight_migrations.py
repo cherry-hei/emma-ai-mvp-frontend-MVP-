@@ -24,6 +24,24 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 # when it would succeed but do something worth seeing first.
 CHECKS: list[tuple[str, str, str, str]] = [
     (
+        "Reviewed publication requires the service role and revision locks", "30", "block",
+        """
+        select 1 where not has_function_privilege(
+            'service_role', 'public.publish_roster_version(uuid,uuid,uuid)', 'execute'
+        ) or exists (
+            select 1 from (values ('roster_periods'), ('roster_versions'), ('roster_validation_runs')) t(name)
+            where not has_table_privilege('service_role', 'public.' || name, 'select')
+               or not has_table_privilege('service_role', 'public.' || name, 'update')
+        ) or exists (
+            select 1 from pg_proc p where p.oid = to_regprocedure(
+                'public.publish_reviewed_roster_version(uuid,uuid,uuid,uuid,text)'
+            ) and (p.prosecdef or has_function_privilege('anon', p.oid, 'execute')
+                or has_function_privilege('authenticated', p.oid, 'execute')
+                or not has_function_privilege('service_role', p.oid, 'execute'))
+        )
+        """,
+    ),
+    (
         "Anonymous execute grant to revoke in migration 29", "29", "warn",
         """
         select 1 where has_function_privilege('anon', 'public.publish_roster_version(uuid,uuid,uuid)', 'execute')

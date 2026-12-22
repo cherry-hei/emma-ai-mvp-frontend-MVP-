@@ -128,6 +128,7 @@ def get_roster_grid(client, facility_id: str, period_id: str | None = None, *,
 
     return RosterGrid(
         version_id=ver["id"], period_id=ver.get("period_id"), status=ver["status"],
+        content_updated_at=ver.get("content_updated_at"),
         period_start=(period or {}).get("period_start"),
         period_end=(period or {}).get("period_end"),
         dates=dates, rows=rows, events=events,
@@ -368,7 +369,8 @@ def _audit_publish(client, facility_id: str, roster_version_id: str,
                  actor_profile_id=created_by)
 
 
-def publish_version(client, *, facility_id, roster_version_id, created_by=None):
+def publish_version(client, *, facility_id, roster_version_id, created_by=None,
+                    reviewed_digest=None, validation_run_id=None):
     """Make one validated version operative for its period.
 
     Production clients use the database function so archiving the old operative
@@ -379,14 +381,16 @@ def publish_version(client, *, facility_id, roster_version_id, created_by=None):
     """
     rpc = getattr(client, "rpc", None)
     if callable(rpc):
-        result = rpc(
-            "publish_roster_version",
-            {
-                "p_facility_id": facility_id,
-                "p_roster_version_id": roster_version_id,
-                "p_created_by": created_by,
-            },
-        ).execute()
+        params = {
+            "p_facility_id": facility_id,
+            "p_roster_version_id": roster_version_id,
+            "p_created_by": created_by,
+        }
+        function = "publish_roster_version"
+        if reviewed_digest:
+            function = "publish_reviewed_roster_version"
+            params.update(p_reviewed_digest=reviewed_digest, p_validation_run_id=validation_run_id)
+        result = rpc(function, params).execute()
         rows = result.data or []
         published = rows if isinstance(rows, dict) else (rows[0] if rows else None)
         if not published:

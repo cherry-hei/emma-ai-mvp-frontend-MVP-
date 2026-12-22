@@ -48,6 +48,7 @@ app.add_middleware(
 # or a cross-tenant anchor is a rejected request, not a server fault. Map the
 # SQLSTATEs those triggers raise deliberately; anything else stays a 500.
 _DB_ERROR_STATUS = {
+    "PT409": (409, "review_required"),
     "23514": (422, "policy_violation"),      # check_violation - rule refused it
     "22023": (422, "invalid_input"),         # invalid_parameter_value
     "23503": (422, "invalid_reference"),     # foreign_key_violation

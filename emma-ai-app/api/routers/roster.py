@@ -221,8 +221,11 @@ def publish(version_id: str, ctx: AuthCtx = Depends(get_ctx), reviewed_digest: s
                 f"Option scores {score['constraint_score']}; minimum publishable "
                 f"score is {PUBLISH_THRESHOLD}.",
             )
-    svc.publish_version(service_client, facility_id=ctx.facility_id,
-                        roster_version_id=version_id, created_by=ctx.profile_id)
+    svc.publish_version(
+        service_client, facility_id=ctx.facility_id, roster_version_id=version_id,
+        created_by=ctx.profile_id, reviewed_digest=reviewed_digest,
+        validation_run_id=validation.get("validation_run_id"),
+    )
     # After the write, so we never log a publish that rolled back.
     _audit(ctx, "publish", "roster_versions", entity_id=version_id,
            after={"status": "published",

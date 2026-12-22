@@ -2562,6 +2562,7 @@ def validate_snapshot(snapshot: RosterSnapshot, *, client=None, persist=False, v
         }
     return {
         **review,
+        "content_updated_at": snapshot.version_content_updated_at,
         "roster_version_id": roster_version_id,
         "method": "deterministic-phase5",
         "passes": hard_count == 0,

@@ -105,6 +105,7 @@ class RosterRow(BaseModel):
 
 
 class RosterGrid(BaseModel):
+    content_updated_at: str | None = None
     version_id: str | None = None
     period_id: str | None = None
     status: str | None = None
@@ -386,6 +387,7 @@ class NaacReview(BaseModel):
 
 
 class ValidationOut(BaseModel):
+    content_updated_at: str | None = None
     naac_review: NaacReview | None = None
     pending_recovery: list[RecoveryDay] = Field(default_factory=list)
     model_config = ConfigDict(extra="ignore")

@@ -134,6 +134,7 @@ export interface RosterRowApi {
 }
 
 export interface RosterGrid {
+  content_updated_at?: string | null
   version_id?: string | null
   period_id?: string | null
   status?: string | null
@@ -337,6 +338,7 @@ export interface NaacReview {
 }
 
 export interface ValidationOut {
+  content_updated_at?: string | null
   naac_review?: NaacReview | null
   pending_recovery?: { staff_id: string; date: string; shift_type: string }[]
   roster_version_id: string

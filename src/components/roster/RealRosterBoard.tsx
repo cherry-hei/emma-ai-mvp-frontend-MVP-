@@ -470,6 +470,12 @@ export function RealRosterBoard() {
       setRuleReviewOpen(true)
       return
     }
+    if (validation.naac_review && (!grid?.content_updated_at ||
+        validation.content_updated_at !== grid.content_updated_at || !validation.input_digest)) {
+      await refresh()
+      setError(isZH ? '更表已更新，請重新檢視。' : 'Roster refreshed. Review it again before publishing.')
+      return
+    }
     if (notes.length && !window.confirm([...notes, isZH ? '確認已檢視並繼續發佈？' : 'Reviewed these items and ready to publish?'].join('\n'))) return
     if (warningCount > 0 && !window.confirm(isZH
       ? `現時有${warningCount}項警告。規則引擎沒有阻止發佈；是否由院長確認後繼續？`
@@ -477,7 +483,7 @@ export function RealRosterBoard() {
     const gridRequest = gridRequestRef.current
     setBusy('publish'); setError('')
     try {
-      await api.publish(activeVersionId, validation.input_digest)
+      await api.publish(activeVersionId, validation.naac_review ? validation.input_digest : null)
       if (gridRequest !== gridRequestRef.current) return
       flash(isZH ? '已發佈' : 'Published')
       setPublishedLog((prev) => [...pendingLog, ...prev])
@@ -486,8 +492,8 @@ export function RealRosterBoard() {
     } catch (e) {
       if (gridRequest !== gridRequestRef.current) return
       const message = e instanceof Error ? e.message : 'Publish failed'
-      try { await validateVersion(activeVersionId) } catch { /* preserve the publish error */ }
-      if (gridRequest === gridRequestRef.current) setError(message)
+      await refresh()
+      if (gridRequestRef.current === gridRequest + 1) setError(message)
     } finally { setBusy('') }
   }
 
@@ -517,7 +523,7 @@ export function RealRosterBoard() {
         return
       }
       if (review.length && !window.confirm([...review, isZH ? '確認已檢視並繼續發佈？' : 'Reviewed these items and ready to publish?'].join('\n'))) return
-      await api.publish(vid, result.input_digest)
+      await api.publish(vid, result.naac_review ? result.input_digest : null)
       if (gridRequest !== gridRequestRef.current) return
       setPublishedIds((prev) => new Set(prev).add(vid))
       await refresh()

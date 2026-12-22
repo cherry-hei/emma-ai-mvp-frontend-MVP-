@@ -25,7 +25,7 @@ from emma_core.services import optimize as opt
 from emma_core.services import validation as validation_svc
 
 router = APIRouter(tags=["optimize"], dependencies=[Depends(require_read(Feature.ROSTER_VIEW))])
-VALIDATION_WRITE_ROLES = {"superintendent", "admin", "scheduler"}
+VALIDATION_WRITE_ROLES = {"superintendent", "OWNER", "admin", "scheduler"}
 OPTIMIZE_WRITE_ROLES = {"superintendent", "admin", "scheduler"}
 
 

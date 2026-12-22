@@ -43,8 +43,9 @@ def _validation_result(version_id: str) -> dict:
     }
 
 
+@pytest.mark.parametrize("role", ["scheduler", "superintendent", "OWNER"])
 def test_manager_validation_authorizes_with_rls_then_persists_as_service(
-    monkeypatch,
+    monkeypatch, role,
 ):
     user_client = build_store()
     service_client = object()
@@ -71,7 +72,7 @@ def test_manager_validation_authorizes_with_rls_then_persists_as_service(
 
     result = optimize_router.validate_roster(
         optimize_router.ValidateRequest(roster_version_id="mv1"),
-        _ctx(user_client),
+        _ctx(user_client, role=role),
     )
 
     assert result.passes
@@ -145,19 +146,31 @@ def test_publish_uses_one_service_client_after_rls_authorization(monkeypatch, ro
 
 def test_naac_publish_requires_the_reviewed_input_digest(monkeypatch):
     ctx = _ctx(build_store(), role="OWNER")
-    validation = dict(_validation_result("mv1"), naac_review={"floor_days": 0}, input_digest="new")
-    monkeypatch.setattr(roster_router, "get_service_client", object)
+    from types import SimpleNamespace
+
+    validation = dict(_validation_result("mv1"), naac_review={"floor_days": 0},
+                      input_digest="new", validation_run_id="run1")
+    published = []
+
+    def rpc(function, params):
+        published.append((function, params))
+        return SimpleNamespace(execute=lambda: SimpleNamespace(data=[{"status": "published"}]))
+
+    monkeypatch.setattr(roster_router, "get_service_client", lambda: SimpleNamespace(rpc=rpc))
+    monkeypatch.setattr(roster_router.svc, "_audit_publish", lambda *a: None)
+    monkeypatch.setattr(roster_router.svc, "notify_published", lambda *a: None)
     monkeypatch.setattr(roster_router.validation_svc, "validate_roster", lambda *a, **kw: validation)
     monkeypatch.setattr(roster_router.opt, "get_option_scores", lambda *a: None)
-    published = []
-    monkeypatch.setattr(roster_router.svc, "publish_version", lambda *a, **kw: published.append(kw))
     for digest in (None, "old"):
         with pytest.raises(HTTPException) as exc:
             roster_router.publish("mv1", ctx, reviewed_digest=digest)
         assert exc.value.status_code == 409
     assert not published
     roster_router.publish("mv1", ctx, reviewed_digest="new")
-    assert len(published) == 1
+    assert published == [("publish_reviewed_roster_version", {
+        "p_facility_id": "f1", "p_roster_version_id": "mv1", "p_created_by": "profile-1",
+        "p_validation_run_id": "run1", "p_reviewed_digest": "new",
+    })]
 
 
 def test_leave_decision_authorizes_with_rls_then_uses_service_client(
