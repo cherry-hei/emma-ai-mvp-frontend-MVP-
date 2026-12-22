@@ -177,7 +177,7 @@ def save_draft(version_id: str, ctx: AuthCtx = Depends(get_ctx)):
 
 
 @router.post("/rosters/{version_id}/publish")
-def publish(version_id: str, ctx: AuthCtx = Depends(get_ctx)):
+def publish(version_id: str, ctx: AuthCtx = Depends(get_ctx), reviewed_digest: str | None = None):
     _require_publish(ctx)
     if not (
         ctx.client.table("roster_versions").select("id")
@@ -205,6 +205,12 @@ def publish(version_id: str, ctx: AuthCtx = Depends(get_ctx)):
                 "compliance violation(s). Validate the roster for details."
             ),
         )
+    if validation.get("naac_review") is not None or reviewed_digest is not None:
+        if not reviewed_digest or reviewed_digest != validation.get("input_digest"):
+            raise api_error(
+                409, "review_required",
+                "The latest roster and rules need review. Run validation again before publishing.",
+            )
     # A generated option retains its Phase 2 quality threshold, while the fresh
     # deterministic run above is authoritative for every hard constraint.
     score = opt.get_option_scores(ctx.client, version_id)
@@ -221,6 +227,7 @@ def publish(version_id: str, ctx: AuthCtx = Depends(get_ctx)):
     _audit(ctx, "publish", "roster_versions", entity_id=version_id,
            after={"status": "published",
                   "hard_violation_count": validation["hard_violation_count"],
+                  "reviewed_digest": reviewed_digest,
                   "constraint_score": score["constraint_score"] if score else None})
     # Only now that the version is operative (spec SA.4b, "push triggers: roster
     # changes"). Notifying before the publish could tell a ward to work a roster

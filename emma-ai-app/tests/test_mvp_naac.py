@@ -617,7 +617,7 @@ def test_naac_review_carries_rest_days_without_assuming_a_future_roster():
     snap = _naac_snapshot(shifts, assignments)
     result = ValidationOut.model_validate(validate_snapshot(snap))
     assert result.naac_review.model_dump() == {
-        "period_days": 42, "ratio_days": 0, "floor_rules_configured": False, "recovery_count": 2,
+        "period_days": 42, "ratio_days": 0, "floor_days": 0, "recovery_count": 2,
     }
     assert [(r.date.isoformat(), r.staff_id, r.shift_type) for r in result.pending_recovery] == [
         (_day(40), "staff-1", "NO"), (_day(41), "staff-1", "O"),
@@ -630,6 +630,17 @@ def test_naac_review_carries_rest_days_without_assuming_a_future_roster():
     assert not published["pending_recovery"]
     assert "supervisor_day_off" in _codes(published["violations"])
     assert "naac_review" not in validate_snapshot(replace(snap, facility={"code": "B"}))
+
+
+def test_floor_review_only_counts_dates_that_were_evaluated():
+    from emma_core.services.validation import validate_snapshot
+
+    snap = _naac_snapshot(*_roster((0, "A7"), (1, "O")))
+    rule = dict(unit_id="1F", time_window_start="09:00", time_window_end="10:00",
+                min_count=1, condition_json={"weekdays": [0]})
+    for end, count in [(_day(-1), 0), (_day(1), 1)]:
+        dated = replace(snap, floor_min_staffing_rules=(dict(rule, effective_to=end),))
+        assert validate_snapshot(dated)["naac_review"]["floor_days"] == count
 
 
 def test_ratio_days_require_matching_counts_but_allow_recorded_zero():

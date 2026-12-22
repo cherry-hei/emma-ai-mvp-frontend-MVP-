@@ -325,9 +325,15 @@ export const api = {
     method: 'PATCH', body: JSON.stringify(patch),
   }).then(result => confirmStaffUpdate(result, id, patch) as ApiStaff),
 
-  publish: (versionId: string) =>
-    apiFetch<{ roster_version_id: string; status: string }>(
-      `/rosters/${versionId}/publish`, { method: 'POST' }),
+  publish: async (versionId: string, digest?: string | null) => {
+    const query = digest ? `?reviewed_digest=${encodeURIComponent(digest)}` : ''
+    const result = await apiFetch<{ roster_version_id: string; status: string }>(
+      `/rosters/${versionId}/publish${query}`, { method: 'POST' })
+    if (result?.roster_version_id !== versionId || result.status !== 'published') {
+      throw new Error('Publication was not confirmed. Reload the roster to check its status.')
+    }
+    return result
+  },
 
   rosterPeriods: () => apiFetch<PeriodOut[]>('/roster-periods'),
 

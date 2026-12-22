@@ -2505,6 +2505,8 @@ def validate_snapshot(snapshot: RosterSnapshot, *, client=None, persist=False, v
     violations.extend(evaluate_agency_rules(snapshot))
     violations.extend(evaluate_part_time_rules(snapshot))
     violations.extend(evaluate_leave_rules(snapshot))
+    naac = snapshot.facility.get("code") == "NAAC"
+    floor_days: set[str] = set()
     violations.extend(
         scheduling.evaluate_roster_rules(
             shifts=snapshot.shifts,
@@ -2517,6 +2519,7 @@ def validate_snapshot(snapshot: RosterSnapshot, *, client=None, persist=False, v
             events=snapshot.facility_events,
             event_requirements=snapshot.event_staffing_requirements,
             floor_rules=snapshot.floor_min_staffing_rules,
+            **({"floor_days": floor_days} if naac else {}),
         )
     )
     violations.sort(key=lambda row: (
@@ -2546,7 +2549,7 @@ def validate_snapshot(snapshot: RosterSnapshot, *, client=None, persist=False, v
         "passes": row["passes"],
     } for row in ratio_rows]
     review = {}
-    if snapshot.facility.get("code") == "NAAC":
+    if naac:
         review["pending_recovery"] = [
             {"date": day, "staff_id": staff_id, "shift_type": code}
             for day, staff_id, code in sorted(pending)
@@ -2554,7 +2557,7 @@ def validate_snapshot(snapshot: RosterSnapshot, *, client=None, persist=False, v
         review["naac_review"] = {
             "period_days": snapshot.period_days,
             "ratio_days": _naac_ratio_days(snapshot, ratio_rows),
-            "floor_rules_configured": bool(snapshot.floor_min_staffing_rules),
+            "floor_days": len(floor_days),
             "recovery_count": len(pending),
         }
     return {

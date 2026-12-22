@@ -381,7 +381,7 @@ class RecoveryDay(BaseModel):
 class NaacReview(BaseModel):
     period_days: int
     ratio_days: int
-    floor_rules_configured: bool
+    floor_days: int
     recovery_count: int
 
 

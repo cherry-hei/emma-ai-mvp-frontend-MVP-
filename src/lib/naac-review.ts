@@ -8,8 +8,10 @@ export function reviewNotes(review: NaacReview | null | undefined, zh: boolean) 
     notes.push(zh ? `已核對人手比例的日數 ${days}。其餘日子資料不足。` :
       `Staffing ratios checked on ${days} days. The remaining days lack data.`)
   }
-  if (!review.floor_rules_configured) {
-    notes.push(zh ? '尚未設定各樓層最低人手。' : 'Floor staffing minimums are not configured.')
+  if (review.floor_days < review.period_days) {
+    const days = `${review.floor_days}/${review.period_days}`
+    notes.push(zh ? `有核對樓層最低人手的日數為 ${days}。請核實適用日期。` :
+      `Floor minimums checked on ${days} days. Verify which days need coverage.`)
   }
   if (review.recovery_count) {
     notes.push(zh ? `下期須安排 ${review.recovery_count} 個休息更次。` :

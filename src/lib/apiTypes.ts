@@ -332,7 +332,7 @@ export interface CompareOptionsResponse {
 export interface NaacReview {
   period_days: number
   ratio_days: number
-  floor_rules_configured: boolean
+  floor_days: number
   recovery_count: number
 }
 

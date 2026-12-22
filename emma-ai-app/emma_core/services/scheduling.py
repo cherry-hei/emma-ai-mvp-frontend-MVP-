@@ -435,6 +435,7 @@ def evaluate_floor_coverage(
     shifts: list[dict],
     assignments: list[dict],
     staff_by_id: dict[str, dict],
+    checked_days: set[str] | None = None,
 ) -> list[dict]:
     """Evaluate configurable floor rules at minute-level concurrency."""
     shifts_by_date: dict[str, list[dict]] = defaultdict(list)
@@ -471,6 +472,8 @@ def evaluate_floor_coverage(
             ):
                 continue
 
+            if checked_days is not None:
+                checked_days.add(date_text)
             actual = _minimum_concurrent_count(
                 shifts=day_shifts,
                 assignments=day_assignments,
@@ -1629,6 +1632,7 @@ def evaluate_roster_rules(
     events: Iterable[dict],
     event_requirements: Iterable[dict],
     floor_rules: Iterable[dict],
+    floor_days: set[str] | None = None,
     # Optional so existing callers keep working. Absent, split shifts fall back
     # to code-equality matching; supplied, an A-code task is accepted on the A
     # half of an A/N cell.
@@ -1671,6 +1675,7 @@ def evaluate_roster_rules(
     ))
     violations.extend(evaluate_floor_coverage(
         rules=list(floor_rules),
+        checked_days=floor_days,
         units=units,
         shifts=shifts,
         assignments=assignments,

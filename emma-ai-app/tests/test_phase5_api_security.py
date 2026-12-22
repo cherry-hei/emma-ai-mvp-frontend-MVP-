@@ -143,6 +143,23 @@ def test_publish_uses_one_service_client_after_rls_authorization(monkeypatch, ro
     assert publication_clients == [service_client]
 
 
+def test_naac_publish_requires_the_reviewed_input_digest(monkeypatch):
+    ctx = _ctx(build_store(), role="OWNER")
+    validation = dict(_validation_result("mv1"), naac_review={"floor_days": 0}, input_digest="new")
+    monkeypatch.setattr(roster_router, "get_service_client", object)
+    monkeypatch.setattr(roster_router.validation_svc, "validate_roster", lambda *a, **kw: validation)
+    monkeypatch.setattr(roster_router.opt, "get_option_scores", lambda *a: None)
+    published = []
+    monkeypatch.setattr(roster_router.svc, "publish_version", lambda *a, **kw: published.append(kw))
+    for digest in (None, "old"):
+        with pytest.raises(HTTPException) as exc:
+            roster_router.publish("mv1", ctx, reviewed_digest=digest)
+        assert exc.value.status_code == 409
+    assert not published
+    roster_router.publish("mv1", ctx, reviewed_digest="new")
+    assert len(published) == 1
+
+
 def test_leave_decision_authorizes_with_rls_then_uses_service_client(
     monkeypatch,
 ):

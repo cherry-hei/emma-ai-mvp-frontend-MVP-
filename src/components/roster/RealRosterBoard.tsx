@@ -474,17 +474,20 @@ export function RealRosterBoard() {
     if (warningCount > 0 && !window.confirm(isZH
       ? `現時有${warningCount}項警告。規則引擎沒有阻止發佈；是否由院長確認後繼續？`
       : `There are ${warningCount} warnings. The rules engine does not block publishing; continue with manager confirmation?`)) return
+    const gridRequest = gridRequestRef.current
     setBusy('publish'); setError('')
     try {
-      await api.publish(activeVersionId)
+      await api.publish(activeVersionId, validation.input_digest)
+      if (gridRequest !== gridRequestRef.current) return
       flash(isZH ? '已發佈' : 'Published')
       setPublishedLog((prev) => [...pendingLog, ...prev])
       setPendingLog([])
       await refresh()
     } catch (e) {
+      if (gridRequest !== gridRequestRef.current) return
       const message = e instanceof Error ? e.message : 'Publish failed'
       try { await validateVersion(activeVersionId) } catch { /* preserve the publish error */ }
-      setError(message)
+      if (gridRequest === gridRequestRef.current) setError(message)
     } finally { setBusy('') }
   }
 
@@ -503,9 +506,9 @@ export function RealRosterBoard() {
 
   async function handlePublishOption(vid: string) {
     if (!canPublish) return
+    const gridRequest = gridRequestRef.current
     setPublishingId(vid); setPublishError('')
     try {
-      const gridRequest = gridRequestRef.current
       const result = await api.validateRoster(vid)
       if (gridRequest !== gridRequestRef.current) return
       const review = reviewNotes(result.naac_review, isZH)
@@ -514,10 +517,13 @@ export function RealRosterBoard() {
         return
       }
       if (review.length && !window.confirm([...review, isZH ? '確認已檢視並繼續發佈？' : 'Reviewed these items and ready to publish?'].join('\n'))) return
-      await api.publish(vid)
+      await api.publish(vid, result.input_digest)
+      if (gridRequest !== gridRequestRef.current) return
       setPublishedIds((prev) => new Set(prev).add(vid))
       await refresh()
-    } catch (e) { setPublishError(e instanceof Error ? e.message : 'Publish failed') } finally { setPublishingId('') }
+    } catch (e) {
+      if (gridRequest === gridRequestRef.current) setPublishError(e instanceof Error ? e.message : 'Publish failed')
+    } finally { setPublishingId('') }
   }
 
   // "➕ Create Shift" opens the full dialog - staff, day, shift type and a task
