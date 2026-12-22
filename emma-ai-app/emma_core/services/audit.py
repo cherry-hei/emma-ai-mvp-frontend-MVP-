@@ -49,8 +49,9 @@ def record(client, *, facility_id: str, action: str, entity_table: str,
         # SQL: insert into audit_logs (facility_id, actor_profile_id, actor_email,
         #        action, entity_table, entity_id, before_json, after_json,
         #        reason, request_id)
-        #      values (...) returning *
-        return client.table("audit_logs").insert(row).execute().data[0]
+        # Writers may append evidence without permission to read the audit trail.
+        result = client.table("audit_logs").insert(row, returning="minimal", count="exact").execute()
+        return row if result.count == 1 else None
     except Exception:  # noqa: BLE001 - see docstring
         return None
 

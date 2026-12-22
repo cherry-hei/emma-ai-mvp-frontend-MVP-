@@ -11,13 +11,14 @@ from datetime import date as Date
 
 from fastapi import APIRouter, Depends, Query
 
-from api.deps import AuthCtx, api_error, get_ctx
+from api.deps import AuthCtx, api_error, get_ctx, require_read
+from emma_core.permissions import Feature
 from emma_core.models import EvidenceStatusRequest
 from emma_core.services import audit
 from emma_core.services import governance as svc
 
 router = APIRouter(tags=["governance"])
-AUDIT_ROLES = {"superintendent", "admin", "auditor"}
+_require_audit = require_read(Feature.AUDIT_LOG)
 EVIDENCE_WRITE_ROLES = {"superintendent", "admin"}
 
 
@@ -31,9 +32,7 @@ def list_audit_logs(entity_table: str | None = Query(default=None),
                     limit: int = Query(default=100, le=500),
                     ctx: AuthCtx = Depends(get_ctx)):
     """Append-only history, newest first. Not visible to a staff-app login."""
-    if str(ctx.profile.role) not in AUDIT_ROLES:
-        raise api_error(403, "forbidden",
-                        "Only a superintendent, admin or auditor may read the audit log.")
+    _require_audit(ctx)
     return audit.list_logs(ctx.client, ctx.facility_id, entity_table=entity_table,
                            entity_id=entity_id, action=action,
                            date_from=date_from, date_to=date_to, limit=limit)

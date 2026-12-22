@@ -9,12 +9,11 @@ from api.deps import AuthCtx, get_ctx
 from api.main import app
 from api.routers import roster
 from emma_core.errors import RosterReadConflict
-from emma_core.services import me
 from emma_core.services._common import version_rows
 from emma_core.models import Profile
-from emma_core.services import ai_compliance, ai_gateway, audit
+from emma_core.services import ai_compliance, ai_gateway, audit, me, optimize
 from fastapi.testclient import TestClient
-from tests.test_optimize_service import FakeSupabase
+from tests.test_optimize_service import FakeSupabase, build_store
 
 
 def test_staff_cannot_query_compliance_suggestions_or_download_exports():
@@ -29,6 +28,7 @@ def test_staff_cannot_query_compliance_suggestions_or_download_exports():
     app.dependency_overrides[get_ctx] = lambda: ctx
     try:
         with TestClient(app) as client:
+            assert client.get("/audit-logs").status_code == 403
             assert client.get("/rosters/test").status_code == 403
             assert client.get("/roster-versions").status_code == 403
             assert client.post("/validate-roster", json={"roster_version_id": "test"}).status_code == 403
@@ -158,3 +158,43 @@ def test_staff_request_choices_skip_retired_codes(monkeypatch):
 
     assert choices("staff") == [active]
     assert choices("OWNER") == [active, retired]
+
+
+def test_solver_rejects_assignment_swap_between_chunks(monkeypatch):
+    db = build_store()
+    version = db.data["roster_versions"][0]
+    version["content_updated_at"] = "first"
+    shifts = db.data["shifts"]
+    assignments = db.data["shift_assignments"]
+    for i in range(495):
+        shift = dict(shifts[1], id=f"slot-{i:03}")
+        shifts.append(shift)
+        assignments.append(dict(assignments[1], id=f"assignment-{i}", shift_id=shift["id"]))
+    assignments[-1]["staff_id"] = "cw2"
+    query = type(db.table("shift_assignments"))
+    execute = query.execute
+
+    def swap_after_read(self):
+        page = execute(self)
+        if self._t == "shift_assignments" and version["content_updated_at"] == "first":
+            assignments[1] = dict(assignments[1], staff_id="cw2")
+            assignments[-1] = dict(assignments[-1], staff_id="cw1")
+            version["content_updated_at"] = "second"
+        return page
+
+    monkeypatch.setattr(query, "execute", swap_after_read)
+    with pytest.raises(RosterReadConflict, match="Roster changed"):
+        optimize.load_inputs(db, "f1", "p1")
+
+
+def test_staff_audit_insert_needs_no_history_read_access():
+    calls = []
+
+    def insert(row, **options):
+        calls.append(options)
+        return SimpleNamespace(execute=lambda: SimpleNamespace(data=[], count=1))
+
+    writer = SimpleNamespace(table=lambda _: SimpleNamespace(insert=insert))
+    result = audit.record(writer, facility_id="f", action="update", entity_table="staff")
+    assert result["action"] == "update"
+    assert calls == [{"returning": "minimal", "count": "exact"}]

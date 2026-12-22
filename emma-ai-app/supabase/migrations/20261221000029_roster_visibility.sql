@@ -39,13 +39,24 @@ create policy shift_visibility on public.shifts
         )
     );
 
+-- History contains shift, staff and task details even after a draft changes.
+-- General audit reads follow Feature.AUDIT_LOG. Editors also use the separate
+-- override history for roster changes and approval metrics.
+create policy audit_visibility on public.audit_logs
+    as restrictive for select to authenticated
+    using ((select public.current_role_name()) in ('superintendent', 'hr', 'auditor'));
+
+create policy override_visibility on public.manual_override_log
+    as restrictive for select to authenticated
+    using ((select public.current_role_name()) in ('superintendent', 'admin', 'scheduler', 'hr', 'auditor'));
+
 -- Staff can submit requests, never write the underlying roster directly.
 do $$
 declare
     target text;
     editor constant text := $policy$(select public.current_role_name()) in ('superintendent', 'admin', 'scheduler')$policy$;
 begin
-    foreach target in array array['shifts', 'shift_assignments', 'roster_periods'] loop
+    foreach target in array array['shifts', 'shift_assignments', 'roster_periods', 'manual_override_log'] loop
         execute format('create policy editor_insert on public.%I as restrictive for insert to authenticated with check (%s)', target, editor);
         execute format('create policy editor_update on public.%I as restrictive for update to authenticated using (%s) with check (%s)', target, editor, editor);
         execute format('create policy editor_delete on public.%I as restrictive for delete to authenticated using (%s)', target, editor);

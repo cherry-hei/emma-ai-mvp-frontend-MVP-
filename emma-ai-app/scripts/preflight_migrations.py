@@ -30,9 +30,24 @@ CHECKS: list[tuple[str, str, str, str]] = [
         """,
     ),
     (
+        "Audit trail requires facility isolation and an append policy", "29", "block",
+        """
+        select 1 where not exists (
+            select from pg_class c join pg_policy p on p.polrelid = c.oid
+            where c.oid = 'public.audit_logs'::regclass and c.relrowsecurity
+              and p.polname = 'audit_logs_tenant_read' and p.polpermissive
+              and pg_get_expr(p.polqual, p.polrelid) like '%current_facility_id()%'
+        ) or not exists (
+            select from pg_policy where polrelid = 'public.audit_logs'::regclass
+              and polname = 'audit_logs_tenant_insert' and polpermissive
+              and pg_get_expr(polwithcheck, polrelid) like '%current_facility_id()%'
+        )
+        """,
+    ),
+    (
         "Roster visibility requires facility RLS", "29", "block",
         """
-        select t from (values ('shifts'), ('shift_assignments'), ('roster_periods')) targets(t)
+        select t from (values ('shifts'), ('shift_assignments'), ('roster_periods'), ('manual_override_log')) targets(t)
         where not exists (
             select from pg_class c join pg_policy p on p.polrelid = c.oid
             where c.oid = to_regclass('public.' || t) and c.relrowsecurity

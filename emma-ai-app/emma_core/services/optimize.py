@@ -33,7 +33,7 @@ from ..solver.inputs import AgencyLimitsInput, DutyTask, PreferenceInput
 from ..shifttime import duty_segments, envelope, hong_kong_clock, paid_minutes
 from ..solver.timeutils import to_minutes
 from . import compliance, validation
-from ._common import assignments_for_shifts, fetch_in, version_rows
+from ._common import assignments_for_shifts, check_revision, fetch_in, version_rows
 from .organisations import org_id_for
 
 _AUDIT_RANKS = {"RN", "EN", "HW"}      # slots of these ranks involve medication duty
@@ -274,8 +274,9 @@ def _prior_night_history(client, facility_id: str, period_start: Date,
     )
     if not versions:
         return Counter(), Counter(), set()
+    versions = [dict(v) for v in versions]
     shifts = [shift for version in versions
-              for shift in version_rows(client, facility_id, version["id"])]
+              for shift in version_rows(client, facility_id, version["id"], version=version)]
     shifts = [
         row for row in shifts
         if str(row.get("shift_type") or "").upper() in night_types
@@ -284,6 +285,8 @@ def _prior_night_history(client, facility_id: str, period_start: Date,
         return Counter(), Counter(), set()
     assignments = assignments_for_shifts(
         client, [row["id"] for row in shifts], facility_id=facility_id)
+    for version in versions:
+        check_revision(client, facility_id, version)
     shift_by_id = {row["id"]: row for row in shifts}
     an_counts, night_counts, staff_ids = Counter(), Counter(), set()
     for assignment in assignments:
@@ -397,7 +400,7 @@ def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=N
     )
     facility_code = str((facility_rows[0] if facility_rows else {}).get("code") or "")
 
-    src = _source_version(client, facility_id, period_id, source_version_id)
+    src = dict(_source_version(client, facility_id, period_id, source_version_id) or {})
     if not src:
         raise ValueError("no source 'manual' roster version to derive demand from")
 
@@ -406,7 +409,7 @@ def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=N
     # denormalised row set.
     #
     # SQL: select * from shifts where roster_version_id = :source_version_id
-    shifts = version_rows(client, facility_id, src["id"])
+    shifts = version_rows(client, facility_id, src["id"], version=src)
     shift_ids = [s["id"] for s in shifts]
     assigns = []
     if shift_ids:
@@ -741,6 +744,8 @@ def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=N
                                    pin=bool(lk.get("pin", True)))
                   for lk in (locked_assignments or []))
 
+    # Assignment chunks can change even if the number of shifts stays the same.
+    check_revision(client, facility_id, src)
     return SolverInputs(
         facility_id=facility_id, period_id=period_id,
         period_start=period_start, period_end=period_end,
