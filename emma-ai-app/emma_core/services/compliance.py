@@ -62,6 +62,16 @@ def _same_id(left, right) -> bool:
     return str(left) == str(right)
 
 
+def has_denominator(rule: dict, residents) -> bool:
+    """A fixed headcount needs no census. A recorded zero is a valid count."""
+    return rule.get("ratio_residents_per_staff") is None or any(
+        row.get("resident_count") is not None
+        and (not rule.get("unit_id") or str(row.get("unit_id")) == str(rule["unit_id"]))
+        and (not rule.get("care_level") or row.get("care_level") == rule["care_level"])
+        for row in residents
+    )
+
+
 def _resident_total(residents: int | list[dict], rule: dict) -> int:
     """Resolve one rule's denominator from an aggregate or per-unit rows."""
     if isinstance(residents, (int, float)):
@@ -329,9 +339,8 @@ def _evaluate_day(
     return results
 
 
-def compute_ratios(client, facility_id: str, on_date, *,
-                   roster_version_id: str | None = None) -> list[RatioResult]:
-    """Ratio check for a single day. Pass ``roster_version_id`` to scope the count to one version - otherwise A/B/C drafts sharing the same dates double-count staff and falsely pass."""
+def load_ratio_day(client, facility_id: str, on_date, roster_version_id: str | None):
+    """Read one set of inputs so Q&A can distinguish missing counts from zero."""
     d = str(on_date)
 
     # SQL: select unit_id, care_level, resident_count from daily_resident_counts
@@ -364,8 +373,14 @@ def compute_ratios(client, facility_id: str, on_date, *,
             client, shift_by, select="id,shift_id,role,staff_id,is_agency,status")
             if a.get("status") != "cancelled"]
 
-    return _evaluate_day(
-        rules, residents, shift_by, assigns, facility_id=facility_id, on_date=d)
+    return rules, residents, shift_by, assigns
+
+
+def compute_ratios(client, facility_id: str, on_date, *,
+                   roster_version_id: str | None = None) -> list[RatioResult]:
+    """Ratio check for a single day. Pass ``roster_version_id`` to scope the count to one version - otherwise A/B/C drafts sharing the same dates double-count staff and falsely pass."""
+    inputs = load_ratio_day(client, facility_id, on_date, roster_version_id)
+    return _evaluate_day(*inputs, facility_id=facility_id, on_date=str(on_date))
 
 
 # ── minute-level overlap (spec 3.6) ──────────────────────────────────────────
@@ -470,37 +485,8 @@ def _minute_eval(
 def minute_ratio(client, facility_id: str, on_date, *,
                  roster_version_id: str | None = None) -> list[dict]:
     """Minute-level coverage for a single day."""
-    d = str(on_date)
-    # Same three reads as compute_ratios - only the evaluation differs (minute-level
-    # rather than per-shift), so the SQL is identical.
-    #
-    # SQL: select unit_id, care_level, resident_count from daily_resident_counts
-    #      where facility_id = :facility_id and date = :d
-    residents = (
-        client.table("daily_resident_counts")
-        .select("unit_id,care_level,resident_count")
-        .eq("facility_id", facility_id).eq("date", d).execute().data
-    )
-    rules = _load_rules(client, facility_id, d)
-
-    # SQL: select * from shifts
-    #      where facility_id = :facility_id and date = :d and is_working = true
-    #        [and roster_version_id = :roster_version_id]   -- when scoped to a version
-    shifts_q = (client.table("shifts").select("*")
-                .eq("facility_id", facility_id).eq("date", d).eq("is_working", True))
-    if roster_version_id:
-        shifts_q = shifts_q.eq("roster_version_id", roster_version_id)
-    shift_by = {s["id"]: s for s in shifts_q.execute().data}
-    assigns = []
-    if shift_by:
-        # SQL: select id, shift_id, role, staff_id, is_agency, status
-        #      from shift_assignments
-        #      where shift_id = any(:shift_ids)
-        assigns = [a for a in assignments_for_shifts(
-            client, shift_by, select="id,shift_id,role,staff_id,is_agency,status")
-            if a.get("status") != "cancelled"]
-    return _minute_eval(
-        rules, residents, shift_by, assigns, d, facility_id=facility_id)
+    inputs = load_ratio_day(client, facility_id, on_date, roster_version_id)
+    return _minute_eval(*inputs, str(on_date), facility_id=facility_id)
 
 
 def minute_ratio_series(client, facility_id: str, start: Date, end: Date, *,

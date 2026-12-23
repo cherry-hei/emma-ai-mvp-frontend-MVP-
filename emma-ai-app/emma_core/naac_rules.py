@@ -82,6 +82,12 @@ def nursing_windows(duties):
         yield lo, hi, {key for start, end, key in segments if start <= lo and end >= hi}
 
 
+def nursing_gaps(duties):
+    """Minutes without one nurse or two health workers between 10:00 and 16:00."""
+    return [[lo, hi] for lo, hi, present in nursing_windows(duties)
+            if len(present) < 2 and not any(rank in {"RN", "EN"} for _, rank in present)]
+
+
 def forbidden_pairs(rank: str) -> set[tuple[str, str]]:
     # Rows 32 to 38. Only the last two are restricted to assistants.
     pairs = {("A230#", "A7#")}

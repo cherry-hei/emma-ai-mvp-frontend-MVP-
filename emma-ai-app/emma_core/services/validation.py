@@ -530,14 +530,7 @@ def _naac_ratio_days(snapshot: RosterSnapshot, rows: list[dict]) -> int:
     checked = {row["date"] for row in rows}
     for row in rows:
         rule = rules.get(row.get("rule_id"))
-        if rule is None:
-            checked.discard(row["date"])
-        elif rule.get("ratio_residents_per_staff") is not None and not any(
-            count.get("resident_count") is not None
-            and (not rule.get("unit_id") or str(count.get("unit_id")) == str(rule["unit_id"]))
-            and (not rule.get("care_level") or count.get("care_level") == rule["care_level"])
-            for count in residents.get(row["date"], ())
-        ):
+        if rule is None or not compliance.has_denominator(rule, residents.get(row["date"], ())):
             checked.discard(row["date"])
     return len(checked)
 
@@ -1068,14 +1061,10 @@ def evaluate_naac_staffing(snapshot: RosterSnapshot) -> list[dict]:
             if present == required and not count(codes, ranks):
                 missing.append(f"{label} 0/1")
 
-        gaps = []
-        windows = naac_rules.nursing_windows(
+        gaps = naac_rules.nursing_gaps(
             ((person, rank), duty_segments(shift))
             for person, rank, shift in duties if rank in nursing
         )
-        for lo, hi, present in windows:
-            if len(present) < 2 and not any(rank in {"RN", "EN"} for _, rank in present):
-                gaps.append([lo, hi])
         if gaps:
             missing.append("10:00 to 16:00 requires one nurse or two HW throughout")
         if missing:

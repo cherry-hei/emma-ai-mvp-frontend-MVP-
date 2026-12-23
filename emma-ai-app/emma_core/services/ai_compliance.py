@@ -12,6 +12,9 @@ import re
 from dataclasses import dataclass, field
 from datetime import date as Date
 
+from .. import naac_rules
+from ..shifttime import duty_segments
+from ._common import fetch_in
 from . import ai_gateway, compliance, privacy, validation as validation_svc
 
 CLASSIFY_SYSTEM = (
@@ -122,15 +125,9 @@ def _unsupported_numbers(text: str, allowed: set[str]) -> list[str]:
 
 
 # ── the deterministic checks ─────────────────────────────────────────────────
-def _ratio_facts(client, facility_id: str, on_date: Date,
-                 roster_version_id: str, unit_id: str | None = None) -> tuple[str, dict]:
-    rows = compliance.compute_ratios(client, facility_id, on_date,
-                                     roster_version_id=roster_version_id)
-    checks = [r.model_dump() if hasattr(r, "model_dump") else dict(r) for r in rows]
-    if unit_id:
-        checks = [row for row in checks if row.get("unit_id") in (None, unit_id)]
-    if not checks:
-        return "no_data", {"date": str(on_date), "checks": []}
+def _ratio_facts(facility_id, on_date, inputs):
+    rows = compliance._evaluate_day(*inputs, facility_id=facility_id, on_date=str(on_date))
+    checks = [row.model_dump() for row in rows]
     failing = [c for c in checks if not c["passes"]]
     facts = {"date": str(on_date), "checks": checks,
              "passing": len(checks) - len(failing), "total": len(checks),
@@ -138,15 +135,8 @@ def _ratio_facts(client, facility_id: str, on_date: Date,
     return ("compliant" if not failing else "not_compliant"), facts
 
 
-def _breach_facts(client, facility_id: str, on_date: Date,
-                  roster_version_id: str, unit_id: str | None = None) -> tuple[str, dict]:
-    rows = compliance.minute_ratio(client, facility_id, on_date,
-                                   roster_version_id=roster_version_id)
-    rows = [dict(r) for r in rows]
-    if unit_id:
-        rows = [row for row in rows if row.get("unit_id") in (None, unit_id)]
-    if not rows:
-        return "no_data", {"date": str(on_date), "windows": []}
+def _breach_facts(facility_id, on_date, inputs):
+    rows = compliance._minute_eval(*inputs, str(on_date), facility_id=facility_id)
     breached = [r for r in rows if r.get("breach_minutes")]
     return ("compliant" if not breached else "not_compliant"), {
         "date": str(on_date), "windows": rows, "breached": breached,
@@ -207,6 +197,64 @@ def _plain_text(intent: str, verdict: str, facts: dict) -> str:
     return "That is not something this system holds rules for."
 
 
+def _nursing_coverage(client, facility_id, shifts, assignments):
+    # Use the same staff ranks and split duty times as roster validation.
+    active = []
+    for a in assignments:
+        if shifts[a["shift_id"]]["shift_type"].startswith("EVENT:"):
+            continue
+        # Unnamed agency posts have no verified person or rank. A non-nursing
+        # post cannot affect this minimum, but an unknown nurse could.
+        if not a.get("staff_id"):
+            if a.get("is_agency") and a.get("role") and a["role"] not in naac_rules.NURSING:
+                continue
+            return None
+        active.append(a)
+    if not active:
+        return None
+    ids = {a["staff_id"] for a in active}
+    staff = fetch_in(client, "staff", "id", ids, select="id,rank", filters={"facility_id": facility_id})
+    ranks = {r["id"]: r["rank"] for r in staff if r.get("rank")}
+    if ranks.keys() != ids:
+        return None
+    duties = []
+    for a in active:
+        person = a["staff_id"]
+        if ranks[person] not in naac_rules.NURSING:
+            continue
+        windows = duty_segments(shifts[a["shift_id"]])
+        if not windows:
+            return None
+        duties.append(((person, ranks[person]), windows))
+    gaps = naac_rules.nursing_gaps(duties)
+    return {"nursing_staff": len({key for key, _ in duties}), "gap_minutes": sum(end - start for start, end in gaps),
+            "gaps": gaps}
+
+
+def _pending_ratio(facts, chinese):
+    day = facts["date"]
+    reason = facts["ratio_pending"]
+    if chinese:
+        why = {"rules": "未設定適用的人手比例規則", "counts": "缺少相應的住客人數",
+               "both": "缺少人手比例規則及住客人數"}[reason]
+        text = f"{day} {why}，未能判斷員工與住客比例或其違規分鐘。"
+    else:
+        why = {"rules": "the applicable ratio rules", "counts": "matching resident counts",
+               "both": "ratio rules and resident counts"}[reason]
+        text = f"On {day}, staff-to-resident ratios and breach minutes are unknown. Please provide {why}."
+    coverage = facts.get("nursing_coverage")
+    if coverage is None:
+        return text
+    minutes = coverage["gap_minutes"]
+    if chinese:
+        return text + f" 另按全院護理人手要求，10:00 至 16:00 須有一名護士或兩名保健員當值。未達標時間為 {minutes} 分鐘。"
+    if minutes:
+        return text + (f" The roster falls short of the separate nursing minimum of one nurse "
+                       f"or two health workers for {minutes} minutes between 10:00 and 16:00.")
+    return text + (" The roster covers the separate whole-home minimum of one nurse "
+                   "or two health workers throughout 10:00 to 16:00.")
+
+
 def _staffing_check(client, facility_id, params, compute):
     # Two drafts can cover the same day. Never pool their staff or treat a
     # missing version as a day with zero scheduled workers.
@@ -220,8 +268,30 @@ def _staffing_check(client, facility_id, params, compute):
                    .lte("period_start", day.isoformat()).gte("period_end", day.isoformat())
                    .execute().data)
         if periods:
-            return compute(client, facility_id, day, version_id, params.get("unit_id"))
+            return _check_day(client, facility_id, day, version_id, params.get("unit_id"), compute)
     return "needs_detail", {}
+
+
+def _check_day(client, facility_id, day, version_id, unit_id, compute):
+    rules, residents, shifts, assignments = compliance.load_ratio_day(client, facility_id, day, version_id)
+    if unit_id:
+        rules = [r for r in rules if r.get("unit_id") in (None, unit_id)]
+        if not rules:
+            residents = [r for r in residents if r.get("unit_id") == unit_id]
+    if rules and all(compliance.has_denominator(rule, residents) for rule in rules):
+        return compute(facility_id, day, (rules, residents, shifts, assignments))
+
+    reason = "counts" if rules else "rules"
+    if not rules and not any(r.get("resident_count") is not None for r in residents):
+        reason = "both"
+    facts = {"date": str(day), "ratio_pending": reason}
+    if not unit_id and assignments:
+        facilities = client.table("facilities").select("code").eq("id", facility_id).execute().data
+        if facilities and facilities[0]["code"] == "NAAC":
+            coverage = _nursing_coverage(client, facility_id, shifts, assignments)
+            if coverage is not None:
+                facts["nursing_coverage"] = coverage
+    return "no_data", facts
 
 
 CHECKS = {
@@ -317,6 +387,9 @@ def ask(client, facility_id: str, question: str, *,
     if verdict == "needs_detail":
         return Answer(intent=intent, verdict=verdict, missing=["roster_version_id", "on_date"],
                       text="Select a roster version and a date in its period.")
+    if verdict == "no_data" and facts.get("ratio_pending"):
+        return Answer(intent=intent, verdict=verdict, facts=facts,
+                      text=_pending_ratio(facts, bool(privacy.CJK.search(question))))
     plain = _plain_text(intent, verdict, facts)
     answer = Answer(intent=intent, verdict=verdict, text=plain, facts=facts)
     answer.sources = _source_refs(facts)

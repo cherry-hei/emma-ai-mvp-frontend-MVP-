@@ -100,9 +100,22 @@ export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersi
   const canAsk = (intent: string) => !!scope && !busy && (intent === 'thresholds' || (!!period && !invalidDate))
 
   const notes = reviewNotes(answer?.facts.naac_review, isZH)
-  const factRows = useMemo(() => answer
-    ? Object.entries(answer.facts || {}).filter(([key]) => key !== 'naac_review') : [], [answer])
+  const factRows = useMemo<[string, unknown][]>(() => {
+    if (!answer) return []
+    const { ratio_pending, nursing_coverage } = answer.facts
+    if (!ratio_pending) return Object.entries(answer.facts).filter(([key]) => key !== 'naac_review')
+    const rows: [string, unknown][] = [[isZH ? '日期' : 'Date', answer.facts.date]]
+    if (nursing_coverage) {
+      const { nursing_staff, gap_minutes, gaps } = nursing_coverage
+      rows.push([isZH ? '全日護士及保健員人數' : 'Nurses and health workers across the day', nursing_staff])
+      rows.push([isZH ? '護理人手不足分鐘' : 'Nursing gap (minutes)', gap_minutes])
+      const time = (m: number) => Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0')
+      if (gaps.length) rows.push([isZH ? '人手不足時段' : 'Nursing gaps', gaps.map(([start, end]) => time(start) + '-' + time(end)).join(', ')])
+    }
+    return rows
+  }, [answer, isZH])
   const verdictLabel = (value: string) => {
+    if (value === 'no_data' && answer?.facts.ratio_pending) return isZH ? '人手比例待確認' : 'Staffing ratio pending'
     if (answer?.intent === 'roster_validation' && value === 'compliant') {
       return isZH ? '未發現硬性違規' : 'No hard violations found'
     }
@@ -270,7 +283,7 @@ export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersi
               <div className="grid grid-cols-2 gap-2">
                 {factRows.map(([key, value]) => (
                   <div key={key} className="rounded-lg border border-white/10 bg-white/5 p-2.5">
-                    <div className="truncate text-[9px] text-slate-400">{key}</div>
+                    <div className="break-words text-[10px] text-slate-400">{key}</div>
                     <div className="mt-1 break-words text-[11px] font-semibold text-white">{valueSummary(value)}</div>
                   </div>
                 ))}

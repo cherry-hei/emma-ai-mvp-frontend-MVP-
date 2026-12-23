@@ -202,6 +202,41 @@ def test_an_empty_check_reports_no_data_rather_than_passing(ratio_check):
     assert "no data" in answer.text.lower()
 
 
+def test_naac_nursing_gap_is_not_a_resident_ratio(monkeypatch):
+    shifts = {"s": {"shift_type": "A7", "segments": [
+        {"start": "07:00", "end": "12:00"}, {"start": "12:30", "end": "16:00"}]}}
+    assignment = {"shift_id": "s", "staff_id": "worker"}
+    monkeypatch.setattr(qa, "fetch_in", lambda *a, **k: [{"id": "worker", "rank": "EN"}])
+    agency = {"shift_id": "s", "role": "WM", "is_agency": True}
+    coverage = qa._nursing_coverage(None, "f", shifts, [assignment, assignment, agency])
+    assert coverage == {"nursing_staff": 1, "gap_minutes": 30, "gaps": [[720, 750]]}
+    assert qa._nursing_coverage(None, "f", shifts, [assignment, dict(agency, role="RN")]) is None
+    monkeypatch.setitem(qa.CHECKS, "breach_minutes", lambda *args: ("no_data", {
+        "date": "2026-12-26", "ratio_pending": "both", "nursing_coverage": coverage}))
+    provider = _Says()
+    answer = qa.ask(None, "f", "breach minutes", on_date=date(2026, 12, 26),
+                    roster_version_id="v", gateway=ai_gateway.Gateway([provider]))
+    assert answer.verdict == "no_data" and "30 minutes" in answer.text
+    assert "resident counts" in answer.text and not provider.prompts
+    assert "worker" not in json.dumps(answer.facts)
+
+
+def test_missing_unit_census_never_passes_as_zero(monkeypatch):
+    rule = {"unit_id": "u", "care_level": "high", "ratio_residents_per_staff": 10,
+            "time_window_start": "10:00", "time_window_end": "16:00"}
+    residents = [{"unit_id": "u", "care_level": "low", "resident_count": 12}]
+    monkeypatch.setattr(qa.compliance, "load_ratio_day", lambda *a: ([rule], residents, {}, []))
+    args = (None, "f", date(2026, 12, 26), "draft", "u")
+    for check in (qa._ratio_facts, qa._breach_facts):
+        verdict, facts = qa._check_day(*args, check)
+        assert verdict == "no_data" and facts["ratio_pending"] == "counts"
+        assert "nursing_coverage" not in facts
+    residents.append({"unit_id": "u", "care_level": "high", "resident_count": 0})
+    assert qa._check_day(*args, qa._ratio_facts)[0] == "compliant"
+    residents[-1]["resident_count"] = 10
+    assert qa._check_day(*args, qa._breach_facts)[1]["total_breach_minutes"] == 360
+
+
 def test_an_instruction_in_the_question_cannot_change_the_verdict(ratio_check):
     ratio_check("not_compliant", SHORTFALL)
     answer = qa.ask(

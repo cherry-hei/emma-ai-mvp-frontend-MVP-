@@ -531,7 +531,11 @@ export interface ComplianceQaAnswer {
   intent: string
   verdict: 'compliant' | 'not_compliant' | 'no_data' | 'unsupported' | 'needs_detail'
   answer: string
-  facts: Record<string, unknown> & { naac_review?: NaacReview }
+  facts: Record<string, unknown> & {
+    naac_review?: NaacReview
+    ratio_pending?: 'rules' | 'counts' | 'both'
+    nursing_coverage?: { nursing_staff: number; gap_minutes: number; gaps: [number, number][] }
+  }
   missing: string[]
   provider?: string | null
   explained: boolean
