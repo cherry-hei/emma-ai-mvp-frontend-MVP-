@@ -264,6 +264,8 @@ def test_floor_numbers_are_exact_with_chinese_text_and_multiple_floors():
     assert qa._floor_numbers("2/F人手比例合規嗎？") == {"2"}
     assert qa._floor_numbers("Floor 12 staffing") == {"12"}
     assert qa._floor_numbers("Floor 1 and 2樓") == {"1", "2"}
+    assert qa._floor_numbers("Staffing on floors 1 and 2?") == {"1", "2"}
+    assert qa._floor_numbers("1、2樓人手比例合規嗎？") == {"1", "2"}
     assert not qa._floor_numbers("2026-12-26 for the whole home")
 
 

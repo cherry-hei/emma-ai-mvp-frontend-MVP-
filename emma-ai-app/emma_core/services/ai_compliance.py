@@ -352,8 +352,9 @@ def classify(question: str, *, gateway: ai_gateway.Gateway | None = None) -> tup
 
 def _floor_numbers(text: str) -> set[str]:
     # Chinese text can immediately follow the floor marker, e.g. 2/F人手.
-    pattern = r"(?<![a-z])floor\s*(\d+)|(?<!\d)(\d+)\s*(?:/?\s*f(?![a-z0-9])|樓)"
-    return {a or b for a, b in re.findall(pattern, text, re.I)}
+    numbers = r"\d+(?:\s*(?:,|、|，|&|及|和|與|至|到|或|/|-|and|or|to)\s*\d+)*"
+    pattern = rf"(?<![a-z])floors?\s*({numbers})|(?<!\d)({numbers})\s*(?:/?\s*f(?![a-z0-9])|樓)"
+    return {n for a, b in re.findall(pattern, text, re.I) for n in re.findall(r"\d+", a or b)}
 
 
 def ask(client, facility_id: str, question: str, *,
