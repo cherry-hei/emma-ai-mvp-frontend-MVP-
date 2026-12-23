@@ -102,9 +102,12 @@ export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersi
   const notes = reviewNotes(answer?.facts.naac_review, isZH)
   const factRows = useMemo<[string, unknown][]>(() => {
     if (!answer) return []
-    const { ratio_pending, nursing_coverage } = answer.facts
-    if (!ratio_pending) return Object.entries(answer.facts).filter(([key]) => key !== 'naac_review')
+    const { ratio_pending, nursing_coverage, staffing_scope, facility_residents } = answer.facts
+    if (!ratio_pending && staffing_scope !== 'nursing') return Object.entries(answer.facts).filter(([key]) => key !== 'naac_review')
     const rows: [string, unknown][] = [[isZH ? '日期' : 'Date', answer.facts.date]]
+    if (typeof facility_residents === 'number') {
+      rows.push([isZH ? '院舍資料所列住客人數' : 'Residents in facility profile', facility_residents])
+    }
     if (typeof answer.facts.total_breach_minutes === 'number') {
       rows.push([isZH ? '已核實時段的違規分鐘' : 'Breach minutes in checked windows', answer.facts.total_breach_minutes])
     }
@@ -118,6 +121,11 @@ export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersi
     return rows
   }, [answer, isZH])
   const verdictLabel = (value: string) => {
+    if (answer?.facts.staffing_scope === 'nursing') {
+      if (value === 'compliant') return isZH ? '護理部人手達標' : 'Nursing minimum met'
+      if (value === 'not_compliant') return isZH ? '護理部人手不足' : 'Nursing coverage gap'
+      if (value === 'no_data') return isZH ? '護理部人手待核實' : 'Nursing coverage unverified'
+    }
     if (value === 'no_data' && answer?.facts.ratio_pending) return isZH ? '人手比例待確認' : 'Staffing ratio pending'
     if (answer?.intent === 'roster_validation' && value === 'compliant') {
       return isZH ? '未發現硬性違規' : 'No hard violations found'
@@ -275,7 +283,7 @@ export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersi
                 {notes.map(note => <p key={note}>{note}</p>)}
               </div>
             )}
-            {explain && !answer.explained && !answer.facts.ratio_pending && (answer.verdict === 'compliant' || answer.verdict === 'not_compliant') && (
+            {explain && !answer.explained && !answer.facts.ratio_pending && !answer.facts.staffing_scope && (answer.verdict === 'compliant' || answer.verdict === 'not_compliant') && (
               <div className="rounded-xl border border-amber-400/25 bg-amber-400/10 p-3 text-[10px] leading-relaxed text-amber-200">
                 {isZH ? 'AI解釋現時不可用或被安全檢查拒絕；以上答案直接來自deterministic evidence。' : 'AI wording was unavailable or rejected by a safety check. The answer above comes directly from deterministic evidence.'}
               </div>

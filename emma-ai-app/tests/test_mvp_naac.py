@@ -631,6 +631,7 @@ def test_naac_review_carries_rest_days_without_assuming_a_future_roster():
     snap = _naac_snapshot(shifts, assignments)
     result = ValidationOut.model_validate(validate_snapshot(snap))
     assert result.naac_review.model_dump() == {
+        "ratio_configured": False, "floor_configured": False,
         "period_days": 42, "ratio_days": 0, "floor_days": 0, "recovery_count": 2,
     }
     assert [(r.date.isoformat(), r.staff_id, r.shift_type) for r in result.pending_recovery] == [

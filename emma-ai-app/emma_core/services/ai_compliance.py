@@ -15,7 +15,7 @@ from datetime import date as Date
 from .. import naac_rules
 from ..shifttime import duty_segments
 from ._common import fetch_in
-from . import ai_gateway, compliance, privacy, validation as validation_svc
+from . import ai_gateway, compliance, facility_config, privacy, validation as validation_svc
 
 CLASSIFY_SYSTEM = (
     "You route a care home manager's question to one of a fixed set of checks. "
@@ -43,7 +43,7 @@ INTENTS: dict[str, dict] = {
     "staffing_ratio": {
         "needs": ("on_date", "roster_version_id"),
         "words": ("ratio", "staffing", "understaffed", "enough staff",
-                  "short of staff", "short-staffed", "人手", "比例"),
+                  "short of staff", "short-staffed", "nursing coverage", "人手", "比例", "護理部"),
         "asks": "whether staffing meets the required ratio on a day",
     },
     "breach_minutes": {
@@ -231,6 +231,42 @@ def _nursing_coverage(client, facility_id, shifts, assignments):
             "gaps": gaps}
 
 
+def _nursing_check(client, facility_id, day, unit_id, shifts, assignments):
+    facts = {"date": str(day), "staffing_scope": "nursing"}
+    if unit_id:
+        return "needs_detail", facts
+    coverage = _nursing_coverage(client, facility_id, shifts, assignments)
+    if coverage is None:
+        return "no_data", facts
+
+    # The department has a fixed headcount requirement. The facility profile
+    # is context, never a denominator or a daily count for the selected date.
+    profile = facility_config.get_config(client, facility_id, "resident_profile")
+    count = (profile or {}).get("config_json", {}).get("resident_count")
+    if type(count) is int and count >= 0:
+        facts["facility_residents"] = count
+    facts["nursing_coverage"] = coverage
+    return ("not_compliant" if coverage["gap_minutes"] else "compliant"), facts
+
+
+def _nursing_text(verdict, facts, chinese):
+    if verdict == "needs_detail":
+        return ("護理部的人手要求適用於全院。請選擇全院後再查詢。" if chinese else
+                "The Nursing Department minimum applies across the facility. Select the whole facility to check it.")
+    if verdict == "no_data":
+        return ("更表資料不足，未能核實護理部當值人手。請核對當日的更次、職級及時間。" if chinese else
+                "Nursing coverage is unverified. Check the day's assignments, ranks and shift times.")
+    day = facts["date"]
+    minutes = facts["nursing_coverage"]["gap_minutes"]
+    if chinese:
+        result = f"有 {minutes} 分鐘人手不足。" if minutes else "整段時間人手充足。"
+        return f"{day} 護理部須於 10:00 至 16:00 全程安排至少一名護士或兩名保健員當值。{result}"
+    result = (f"Coverage fell short for {minutes} minute{'s' if minutes != 1 else ''}."
+              if minutes else "The roster covers the full window.")
+    return (f"On {day}, the Nursing Department requires at least one nurse (RN/EN) or two health workers (HW) "
+            f"throughout 10:00 to 16:00. {result}")
+
+
 def _pending_ratio(facts, chinese):
     day = facts["date"]
     reason = facts["ratio_pending"]
@@ -281,16 +317,23 @@ def _staffing_check(client, facility_id, params, compute):
                    .lte("period_start", day.isoformat()).gte("period_end", day.isoformat())
                    .execute().data)
         if periods:
-            return _check_day(client, facility_id, day, version_id, params.get("unit_id"), compute)
+            return _check_day(client, facility_id, day, version_id, params.get("unit_id"),
+                              compute, nursing=params.get("nursing", False))
     return "needs_detail", {}
 
 
-def _check_day(client, facility_id, day, version_id, unit_id, compute):
+def _check_day(client, facility_id, day, version_id, unit_id, compute, *, nursing=False):
     rules, residents, shifts, assignments = compliance.load_ratio_day(client, facility_id, day, version_id)
     if unit_id:
         # Whole-home totals cannot establish coverage for one floor.
         rules = [r for r in rules if r.get("unit_id") == unit_id]
         residents = [r for r in residents if r.get("unit_id") == unit_id]
+    if nursing or not rules:
+        facilities = client.table("facilities").select("code").eq("id", facility_id).execute().data
+        if facilities and facilities[0]["code"] == "NAAC":
+            return _nursing_check(client, facility_id, day, unit_id, shifts, assignments)
+        if nursing:
+            return "unsupported", {}
     ready = [r for r in rules if compliance.has_denominator(r, residents)]
     verdict, facts = "no_data", {"date": str(day)}
     if ready:
@@ -305,7 +348,7 @@ def _check_day(client, facility_id, day, version_id, unit_id, compute):
     else:
         has_counts = any(r.get("resident_count") is not None for r in residents)
         facts["ratio_pending"] = "rules" if has_counts else "both"
-    if not unit_id and assignments:
+    if rules and not unit_id and assignments:
         facilities = client.table("facilities").select("code").eq("id", facility_id).execute().data
         if facilities and facilities[0]["code"] == "NAAC":
             coverage = _nursing_coverage(client, facility_id, shifts, assignments)
@@ -339,6 +382,8 @@ def _model_facts(value):
 def classify(question: str, *, gateway: ai_gateway.Gateway | None = None) -> tuple[str, list[str]]:
     """Pick the check a question is asking for, and note anything it left out."""
     hits = _match_intent(question)
+    if set(hits) == {"staffing_ratio", "breach_minutes"}:
+        return "breach_minutes", []
     if len(hits) == 1:
         return hits[0], []
     if not (question or "").strip():
@@ -354,7 +399,20 @@ def _floor_numbers(text: str) -> set[str]:
     # Chinese text can immediately follow the floor marker, e.g. 2/F人手.
     numbers = r"\d+(?:\s*(?:,|、|，|&|及|和|與|至|到|或|/|-|and|or|to)\s*\d+)*"
     pattern = rf"(?<![a-z])floors?\s*({numbers})|(?<!\d)({numbers})\s*(?:/?\s*f(?![a-z0-9])|樓)"
-    return {n for a, b in re.findall(pattern, text, re.I) for n in re.findall(r"\d+", a or b)}
+    floors = {n for a, b in re.findall(pattern, text, re.I) for n in re.findall(r"\d+", a or b)}
+    floors.update(re.findall(r"(?<!\d)(\d+)(?:st|nd|rd|th)\s+floor\b", text, re.I))
+    return floors
+
+
+def _mentions_unit(question, unit):
+    for key in ("name", "code"):
+        label = (unit.get(key) or "").strip()
+        if len(label) < 2 or label.isdecimal():
+            continue
+        pattern = r"\s+".join(re.escape(word) for word in label.split())
+        if re.search(rf"(?<![a-z0-9]){pattern}(?![a-z0-9])", question, re.I):
+            return True
+    return False
 
 
 def ask(client, facility_id: str, question: str, *,
@@ -385,7 +443,12 @@ def ask(client, facility_id: str, question: str, *,
         except ValueError:
             return Answer(intent=intent, verdict="needs_detail", text="Please provide a valid date.", missing=["on_date"])
     floors = _floor_numbers(question)
-    if client is not None and (unit_id or floors):
+    staffing = intent in ("staffing_ratio", "breach_minutes")
+    named_unit = re.search(r"\b(?:units?|wards?|floors?|wings?)\b|(?<![a-z0-9])g\s*/?\s*f(?![a-z0-9])|單位|樓|病房|地下", question, re.I)
+    if staffing and named_unit and not floors and not unit_id:
+        return Answer(intent=intent, verdict="needs_detail", missing=["unit_id"],
+                      text="請選擇一個樓層或單位。" if privacy.CJK.search(question) else "Please select one floor or unit.")
+    if client is not None and (unit_id or floors or staffing):
         units = client.table("facility_units").select("id,code,name").eq("facility_id", facility_id).execute().data
         if unit_id and not any(row["id"] == unit_id for row in units):
             raise ValueError("facility unit not found")
@@ -395,7 +458,13 @@ def ask(client, facility_id: str, question: str, *,
             if len(floors) != 1 or len(matches) != 1 or (unit_id and unit_id != matches[0]):
                 return Answer(intent=intent, verdict="needs_detail", text="Please select one floor or unit.", missing=["unit_id"])
             unit_id = matches[0]
-    params = {"on_date": on_date, "roster_version_id": roster_version_id, "unit_id": unit_id}
+        if staffing and any(row["id"] != unit_id and _mentions_unit(question, row) for row in units):
+            return Answer(intent=intent, verdict="needs_detail", missing=["unit_id"],
+                          text="請確認樓層或單位。" if privacy.CJK.search(question) else "Please confirm the floor or unit.")
+    params = {"on_date": on_date, "roster_version_id": roster_version_id, "unit_id": unit_id,
+              "nursing": bool(re.search(r"(?<![a-z])(?:rn|en|hw)s?(?![a-z])|"
+                                        r"\b(?:nursing|nurses?|health workers?|healthcare aides?)\b|護理部|護士|保健員",
+                                        question, re.I))}
     missing = [need for need in INTENTS[intent]["needs"] if not params.get(need)]
     if missing:
         return Answer(intent=intent, verdict="needs_detail", missing=missing,
@@ -404,6 +473,13 @@ def ask(client, facility_id: str, question: str, *,
                       + " before it can be answered.")
 
     verdict, facts = CHECKS[intent](client, facility_id, params)
+    if verdict == "unsupported":
+        return Answer(intent=intent, verdict=verdict,
+                      text="此院舍未設定這項護理部人手檢查。" if privacy.CJK.search(question)
+                      else "This nursing coverage check is not configured for this facility.")
+    if facts.get("staffing_scope") == "nursing":
+        return Answer(intent=intent, verdict=verdict, facts=facts,
+                      text=_nursing_text(verdict, facts, bool(privacy.CJK.search(question))))
     if verdict == "needs_detail":
         return Answer(intent=intent, verdict=verdict, missing=["roster_version_id", "on_date"],
                       text="Select a roster version and a date in its period.")

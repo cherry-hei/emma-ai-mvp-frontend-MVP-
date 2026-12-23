@@ -7,6 +7,7 @@ from datetime import date
 import pytest
 
 from emma_core.services import ai_compliance as qa, ai_gateway
+from tests.test_optimize_service import FakeSupabase
 
 
 class _Says:
@@ -202,6 +203,60 @@ def test_an_empty_check_reports_no_data_rather_than_passing(ratio_check):
     assert "no data" in answer.text.lower()
 
 
+def test_naac_nursing_window_is_independent_of_resident_count():
+    client = FakeSupabase()
+    day = date(2026, 12, 26)
+    client.data.update(
+        facilities=[dict(id="f", code="NAAC")],
+        facility_units=[dict(facility_id="f", id="u", code="2F", name="East Wing"),
+                        dict(facility_id="f", id="u2", code="3F", name="Maple House")],
+        roster_versions=[dict(facility_id="f", id="v", period_id="p")],
+        roster_periods=[dict(facility_id="f", id="p", period_start=str(day), period_end=str(day))],
+        facility_json_configs=[dict(facility_id="f", config_key="resident_profile",
+                                    active=True, config_json={"resident_count": 87})],
+        shifts=[dict(id="s", date=str(day), facility_id="f", roster_version_id="v",
+                     is_working=True, shift_type="A7", start_time="10:00", end_time="16:00")],
+        staff=[dict(id="one", facility_id="f", rank="HW"), dict(id="two", facility_id="f", rank="HW")],
+        shift_assignments=[dict(shift_id="s", staff_id="one"), dict(shift_id="s", staff_id="two")],
+    )
+    provider = _Says()
+    def ask(question):
+        return qa.ask(client, "f", question, on_date=day, roster_version_id="v",
+                      gateway=ai_gateway.Gateway([provider]))
+
+    answer = ask("Does staffing meet every ratio?")
+    assert answer.verdict == "compliant" and answer.facts["facility_residents"] == 87
+    assert answer.facts["nursing_coverage"]["gap_minutes"] == 0
+    assert "ratio_pending" not in answer.facts and not provider.prompts
+    assert ask("2/F人手比例合規嗎？").verdict == "needs_detail"
+    for question in ("Unit A nursing coverage", "2nd floor nursing coverage", "護理部二樓人手",
+                     "G/F nursing coverage", "East Wing staffing", "Maple House staffing", "地下人手"):
+        assert ask(question).verdict == "needs_detail"
+    client.data["staff"][1]["rank"] = "WA"
+    client.data["facility_json_configs"][0]["config_json"]["resident_count"] = 42
+    answer = ask("護理部人手不足幾多分鐘？")
+    assert answer.verdict == "not_compliant" and "360 分鐘" in answer.text
+    assert answer.facts["facility_residents"] == 42
+    client.data["staffing_ratio_rules"] = [
+        dict(id="rule", facility_id="f", active=True, min_staff_any_rank=1,
+             time_window_start="10:00", time_window_end="16:00")]
+    assert ask("nursing coverage").verdict == "not_compliant"
+    assert ask("Does staffing meet the 1 RN/EN or 2 HW requirement?").verdict == "not_compliant"
+    client.data["facilities"][0]["code"] = "B"
+    assert ask("nursing coverage").verdict == "unsupported"
+    assert ask("staffing ratio").verdict == "compliant"
+    client.data["facilities"][0]["code"] = "NAAC"
+    client.data["staffing_ratio_rules"].clear()
+    client.data["facility_json_configs"].clear()
+    client.data["staff"][0]["rank"] = "RN"
+    answer = ask("nursing coverage")
+    assert answer.verdict == "compliant" and "facility_residents" not in answer.facts
+    client.data["shift_assignments"].clear()
+    assert ask("staffing ratio").verdict == "no_data"
+    client.data["facilities"][0]["code"] = "B"
+    assert "staffing_scope" not in ask("staffing ratio").facts
+
+
 def test_naac_nursing_gap_is_not_a_resident_ratio(monkeypatch):
     shifts = {"s": {"shift_type": "A7", "segments": [
         {"start": "07:00", "end": "12:00"}, {"start": "12:30", "end": "16:00"}]}}
@@ -242,7 +297,7 @@ def test_unit_does_not_inherit_whole_home_pass_or_hide_known_failure(monkeypatch
     rules = [dict(window, ratio_residents_per_staff=20)]
     residents = [{"unit_id": "other", "resident_count": 0}]
     monkeypatch.setattr(qa.compliance, "load_ratio_day", lambda *a: (rules, residents, {}, []))
-    args = (None, "f", date(2026, 12, 26), "draft", "u")
+    args = (FakeSupabase(), "f", date(2026, 12, 26), "draft", "u")
     assert qa._check_day(*args, qa._ratio_facts) == (
         "no_data", {"date": "2026-12-26", "ratio_pending": "both"})
     rules.extend([dict(window, unit_id="u", min_staff_any_rank=1),

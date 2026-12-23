@@ -334,6 +334,8 @@ export interface CompareOptionsResponse {
 
 export interface NaacReview {
   period_days: number
+  ratio_configured?: boolean
+  floor_configured?: boolean
   ratio_days: number
   floor_days: number
   recovery_count: number
@@ -534,6 +536,8 @@ export interface ComplianceQaAnswer {
   facts: Record<string, unknown> & {
     naac_review?: NaacReview
     ratio_pending?: 'rules' | 'counts' | 'both'
+    staffing_scope?: 'nursing'
+    facility_residents?: number
     nursing_coverage?: { nursing_staff: number; gap_minutes: number; gaps: [number, number][] }
   }
   missing: string[]

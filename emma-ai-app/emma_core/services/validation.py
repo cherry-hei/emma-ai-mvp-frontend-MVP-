@@ -2567,6 +2567,8 @@ def validate_snapshot(snapshot: RosterSnapshot, *, client=None, persist=False, v
         ]
         review["naac_review"] = {
             "period_days": snapshot.period_days,
+            "ratio_configured": bool(snapshot.ratio_rules),
+            "floor_configured": bool(snapshot.floor_min_staffing_rules),
             "ratio_days": _naac_ratio_days(snapshot, ratio_rows),
             "floor_days": len(floor_days),
             "recovery_count": len(pending),

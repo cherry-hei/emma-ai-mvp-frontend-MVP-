@@ -3,12 +3,12 @@ import type { NaacReview } from './apiTypes'
 export function reviewNotes(review: NaacReview | null | undefined, zh: boolean) {
   if (!review) return []
   const notes: string[] = []
-  if (review.ratio_days < review.period_days) {
+  if (review.ratio_configured !== false && review.ratio_days < review.period_days) {
     const days = `${review.ratio_days}/${review.period_days}`
     notes.push(zh ? `已核對人手比例的日數 ${days}。其餘日子資料不足。` :
       `Staffing ratios checked on ${days} days. The remaining days lack data.`)
   }
-  if (review.floor_days < review.period_days) {
+  if (review.floor_configured !== false && review.floor_days < review.period_days) {
     const days = `${review.floor_days}/${review.period_days}`
     notes.push(zh ? `有核對樓層最低人手的日數為 ${days}。請核實適用日期。` :
       `Floor minimums checked on ${days} days. Verify which days need coverage.`)

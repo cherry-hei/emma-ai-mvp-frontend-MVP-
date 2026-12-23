@@ -30,6 +30,7 @@ KNOWN_KEYS = (
     "meal_breaks",          # when each batch eats, and who eats late
     "duty_request_window",
     "coverage_minimums",    # statutory staff-on-duty windows
+    "resident_profile",    # facility context only, separate from the daily census
 )
 
 
