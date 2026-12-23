@@ -45,7 +45,7 @@ function isDirectMessage(value: unknown): value is DirectMessage {
     nonEmptyString(message.recipient_profile_id) &&
     typeof message.body === 'string' &&
     nonEmptyString(message.created_at) &&
-    (message.read_at === null || typeof message.read_at === 'string')
+    (message.read_at === null || (nonEmptyString(message.read_at) && Number.isFinite(Date.parse(message.read_at))))
 }
 
 function contactsFrom(value: unknown): MessageContact[] {

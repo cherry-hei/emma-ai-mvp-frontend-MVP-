@@ -51,6 +51,7 @@ class DutyTask:
     escort_location: str | None = None
     escort_location_id: str | None = None
     priority: str = "normal"
+    requires_audit: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +79,7 @@ class DemandSlot:
     agency_cost_scaled: int = 10                 # round(cost_multiplier * 10); 10 == 1.0x
     is_event_overlay: bool = False
     tasks: tuple[DutyTask, ...] = ()
+    source_staff: tuple[str, ...] = ()
 
     def has_e(self, staff_id: str) -> bool:
         return any(t.staff_id == staff_id and t.code == "e" for t in self.tasks)
@@ -194,6 +196,10 @@ class SolverInputs:
     holidays: frozenset[Date] = frozenset()
     # Published cells immediately outside this period, scoped to the facility.
     adjacent_cells: tuple[BaselineCell, ...] = ()
+    source_version_id: str | None = None
+    source_revision: str | None = None
+    cell_locks: tuple[tuple[str, Date, str | None], ...] = ()
+    input_revision: tuple = ()
 
     @property
     def period_days(self) -> int:

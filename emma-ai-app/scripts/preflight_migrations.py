@@ -24,6 +24,17 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 # when it would succeed but do something worth seeing first.
 CHECKS: list[tuple[str, str, str, str]] = [
     (
+        "NAAC duty lock review requires scoped locks and version tracking", "31", "block",
+        """
+        select 1 where not exists (
+            select from pg_class where oid='public.roster_cell_locks'::regclass and relrowsecurity
+        ) or not exists (
+            select from information_schema.columns where table_schema='public'
+              and table_name='roster_versions' and column_name='content_updated_at'
+        ) or not pg_has_role(current_user, 'service_role', 'MEMBER')
+        """,
+    ),
+    (
         "Reviewed publication requires the service role and revision locks", "30", "block",
         """
         select 1 where not has_function_privilege(

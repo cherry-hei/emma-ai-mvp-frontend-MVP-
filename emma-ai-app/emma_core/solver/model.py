@@ -71,7 +71,9 @@ def eligible(staff: StaffInput, slot: DemandSlot, inputs: SolverInputs) -> bool:
     if (not slot.is_event_overlay and staff.allowed_shift_types
             and slot.shift_type not in staff.allowed_shift_types):
         return False
-    if slot.requires_medication and not staff.is_audited_for_medication:
+    if not staff.is_audited_for_medication and (
+        slot.requires_medication or any(t.staff_id == staff.id and t.requires_audit for t in slot.tasks)
+    ):
         return False
     unavailable_dates = {slot.date}
     segments = slot.segments or ((slot.start_min, slot.end_min, slot.cross_midnight),)
@@ -369,6 +371,17 @@ def build_model(inputs: SolverInputs) -> SolverModel:
     # locks: a pin can force an otherwise-ineligible pair; also detect contradictions
     lock_errors: list[str] = []
     if inputs.naac:
+        for sid, day, code in inputs.cell_locks:
+            choices = [sl for sl in inputs.demand if sl.date == day and (sid, sl.id) in x]
+            if code is None:
+                model.Add(sum(x[sid, sl.id] for sl in choices) == 0)
+                continue
+            pinned = [x[sid, sl.id] for sl in choices if sl.shift_type == code]
+            if not pinned:
+                lock_errors.append(f"Approved duty {code} on {day} cannot be assigned.")
+                continue
+            model.Add(sum(pinned) == 1)
+            model.Add(sum(x[sid, sl.id] for sl in choices) == 1)
         for slot in inputs.demand:
             for owner in sorted({task.staff_id for task in slot.tasks}):
                 key = (owner, slot.id)
@@ -414,8 +427,12 @@ def build_model(inputs: SolverInputs) -> SolverModel:
             sl.id: absolute_interval(sl.day_index, sl.start_min, sl.end_min, sl.cross_midnight)
             for sl in s_slots
         }
-        for a, b in itertools.combinations(s_slots, 2):
-            if intervals_conflict(interval[a.id], interval[b.id], s.min_rest_minutes):
+        s_slots.sort(key=lambda sl: interval[sl.id][0])
+        for i, a in enumerate(s_slots):
+            for j in range(i + 1, len(s_slots)):
+                b = s_slots[j]
+                if interval[b.id][0] >= interval[a.id][1] + s.min_rest_minutes:
+                    break
                 model.Add(x[(s.id, a.id)] + x[(s.id, b.id)] <= 1)
 
     # ── #4 SWD ratio (elastic; window-overlap membership) ────────────────────

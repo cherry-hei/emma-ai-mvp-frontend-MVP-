@@ -146,6 +146,16 @@ export function RealRosterBoard() {
 
   const [aiOpen, setAiOpen] = useState(false)
   const [aiLoading, setAiLoading] = useState(false)
+  const generation = useRef<AbortController | null>(null)
+  useEffect(() => {
+    setAiOpen(false)
+    setAiLoading(false)
+    setAiOptions(null)
+    return () => {
+      generation.current?.abort()
+      generation.current = null
+    }
+  }, [periodId, user?.facilityId, user?.userId])
   const [aiOptions, setAiOptions] = useState<RosterOption[] | null>(null)
   const [aiStatus, setAiStatus] = useState('')
   const [aiError, setAiError] = useState('')
@@ -498,16 +508,32 @@ export function RealRosterBoard() {
   }
 
   async function handleAI() {
-    if (aiLoading || !periodId) return
+    if (aiLoading || generation.current) { setAiOpen(true); return }
+    if (!periodId || !user?.facilityId || !user.userId) return
+    const controller = new AbortController()
+    generation.current = controller
     setAiOpen(true); setAiError(''); setPublishError(''); setAiOptions(null)
     setAiLoading(true); setAiStatus('pending')
     try {
-      const options = await optimizeAndPoll(periodId, { onStatus: setAiStatus })
+      const options = await optimizeAndPoll(periodId, {
+        onStatus: setAiStatus, signal: controller.signal,
+        resumeKey: `${user.facilityId}:${user.userId}`,
+      })
+      if (controller.signal.aborted) return
+      setAiOpen(true)
       setAiOptions(options)
       await loadVersions(periodId) // A/B/C versions now exist → tabs + score badges
     } catch (e) {
-      setAiError(e instanceof Error ? e.message : 'Optimization failed')
-    } finally { setAiLoading(false) }
+      if (!controller.signal.aborted) {
+        setAiOpen(true)
+        setAiError(e instanceof Error ? e.message : 'Optimization failed')
+      }
+    } finally {
+      if (generation.current === controller) {
+        generation.current = null
+        setAiLoading(false)
+      }
+    }
   }
 
   async function handlePublishOption(vid: string) {
@@ -613,7 +639,7 @@ export function RealRosterBoard() {
             className="text-xs px-2.5 py-1.5 border border-gray-200 rounded-lg hover:bg-gray-50">{T.newPeriod}</button>
 
           <div className="ml-auto flex items-center gap-2">
-            <button onClick={handleAI} disabled={aiLoading || !periodId}
+            <button onClick={handleAI} disabled={!periodId}
               className="px-3.5 py-1.5 text-white text-xs font-semibold rounded-lg disabled:opacity-60"
               style={{ background: PINK }}>{aiLoading ? T.aiBusy : T.ai}</button>
           </div>
@@ -673,7 +699,7 @@ export function RealRosterBoard() {
         {/* Version tabs + actions */}
         <div className="flex items-center gap-2 flex-wrap">
           <span className="text-xs text-gray-500">{T.version}:</span>
-          {versions.map((v) => {
+          {versions.filter(v => v.status !== 'archived' || v.version_type === 'manual').map((v) => {
             const sc = scores[v.id]
             const active = v.id === activeVersionId
             const label = v.version_type === 'manual' ? T.manual : v.version_type

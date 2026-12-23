@@ -81,6 +81,7 @@ export interface PeriodOut {
 
 export interface VersionOut {
   id: string
+  content_updated_at?: string | null
   period_id?: string | null
   version_type: string
   label?: string | null
@@ -186,9 +187,10 @@ export interface OptimizeResponse {
 
 export interface JobView {
   id: string
+  period_id?: string
   status: string
   plan_mode?: string | null
-  result_json?: { roster_options?: RosterOption[] } | null
+  result_json?: { roster_options?: RosterOption[]; source_version_id?: string; source_revision?: string } | null
   error_json?: Record<string, unknown> | null
   started_at?: string | null
   completed_at?: string | null

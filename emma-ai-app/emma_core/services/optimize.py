@@ -11,7 +11,11 @@ from __future__ import annotations
 import json
 import math
 from collections import Counter, defaultdict
+from dataclasses import replace
 from datetime import date as Date, datetime, timedelta, timezone
+from uuid import uuid4
+
+import psycopg
 
 from ..constants import JobStatus, PlanMode, RosterStatus, SolveStatus
 from .. import naac_rules
@@ -32,7 +36,7 @@ from ..solver import (
 from ..solver.inputs import AgencyLimitsInput, DutyTask, PreferenceInput
 from ..shifttime import duty_segments, envelope, hong_kong_clock, paid_minutes
 from ..solver.timeutils import to_minutes
-from . import compliance, validation
+from . import compliance, option_store, roster_locks, validation
 from ._common import assignments_for_shifts, check_revision, fetch_in, version_rows
 from .organisations import org_id_for
 
@@ -311,7 +315,7 @@ def _naac_duty_tasks(client, facility_id, assignments):
                     filters={"facility_id": facility_id})
     if not rows and not any(a.get("tasks") for a in active.values()):
         return {}
-    definitions = (client.table("task_definitions").select("id,task_code,task_name")
+    definitions = (client.table("task_definitions").select("id,task_code,task_name,requires_audit")
                    .eq("org_id", org_id_for(client, facility_id)).eq("active", True).execute().data)
     return _group_duty_tasks(active, rows, definitions)
 
@@ -336,11 +340,18 @@ def _group_duty_tasks(active, rows, definitions):
                 assignment["staff_id"], task["task_code"], task["id"],
                 row.get("start_at"), row.get("end_at"), row.get("scheduled_time"),
                 row.get("escort_location"), row.get("escort_location_id"), row.get("priority") or "normal",
+                requires_audit=bool(task.get("requires_audit")),
             ))
     return grouped
 
 
 def _write_duty_tasks(client, facility_id, version_id, slots, slot_to_shift, inserted):
+    rows = _duty_task_rows(facility_id, version_id, slots, slot_to_shift, inserted)
+    if rows:
+        client.table("task_assignments").insert(rows).execute()
+
+
+def _duty_task_rows(facility_id, version_id, slots, slot_to_shift, inserted):
     owners = {(r["shift_id"], r["staff_id"]): r["id"] for r in inserted if r.get("staff_id")}
     rows = []
     for slot in slots:
@@ -354,8 +365,7 @@ def _write_duty_tasks(client, facility_id, version_id, slots, slot_to_shift, ins
                 "escort_location": t.escort_location, "escort_location_id": t.escort_location_id,
                 "priority": t.priority, "task_status": "pending", "source_type": "legacy_cell",
             })
-    if rows:
-        client.table("task_assignments").insert(rows).execute()
+    return rows
 
 
 def _source_version(client, facility_id, period_id, source_version_id):
@@ -383,7 +393,7 @@ def _source_version(client, facility_id, period_id, source_version_id):
     return rows[0] if rows else None
 
 
-def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=None,
+def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=None, track_changes=False,
                 include_staff_ids=None, exclude_staff_ids=None,
                 locked_assignments=None) -> SolverInputs:
     # SQL: select * from roster_periods
@@ -399,10 +409,17 @@ def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=N
         client.table("facilities").select("*").eq("id", facility_id).execute().data
     )
     facility_code = str((facility_rows[0] if facility_rows else {}).get("code") or "")
-
     src = dict(_source_version(client, facility_id, period_id, source_version_id) or {})
     if not src:
         raise ValueError("no source 'manual' roster version to derive demand from")
+    revision, cell_locks = (), ()
+    if facility_code == "NAAC":
+        if track_changes:
+            revision = option_store.input_revision(facility_id, src["id"])
+        cell_locks = tuple(
+            (row["staff_id"], _as_date(row["date"]), row["shift_type"] if row["lock_type"] == "pin" else None)
+            for row in roster_locks.live_for_period(client, facility_id, period_start, period_end)
+        )
 
     # Flat facility-scoped reads together become SolverInputs. They are
     # deliberately unjoined: the solver wants whole tables in memory, not a
@@ -664,11 +681,17 @@ def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=N
     for s in shifts:
         d = _as_date(s["date"])
         working = bool(s.get("is_working"))
+        owners = []
         for a in assign_by_shift.get(s["id"], []):
+            if a.get("status") == "cancelled":
+                continue
             if a.get("staff_id"):
+                owners.append(a["staff_id"])
                 baseline.append(BaselineCell(staff_id=a["staff_id"], date=d,
                                              shift_type=s["shift_type"], is_working=working))
-                if s["shift_type"] in _LEAVE_TYPES:
+                if s["shift_type"] in _LEAVE_TYPES or (
+                    facility_code == "NAAC" and not working and s["shift_type"] not in ("NO", "O")
+                ):
                     leave.add((a["staff_id"], d))
         if not working:
             continue
@@ -688,7 +711,12 @@ def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=N
             tasks=tuple(duty_tasks.get(s["id"], ())),
             unit_id=s.get("unit_id"), required_rank=rank,
             required_count=int(s.get("required_count") or 1),
-            requires_medication=rank in _AUDIT_RANKS,
+            # NAAC uses task-specific audit requirements, checked for each
+            # assigned owner. A nursing shift alone is not a medication task.
+            requires_medication=bool(s.get("requires_medication")) or (
+                facility_code != "NAAC" and rank in _AUDIT_RANKS
+            ),
+            source_staff=tuple(owners),
             agency_allowed=_agency_allowed(cal, s["shift_type"], agency_policy),
             agency_cost_scaled=round(float(cal["agency_cost_multiplier"]) * 10) if cal else 10,
         ))
@@ -757,6 +785,8 @@ def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=N
         exclude_staff_ids=frozenset(exclude_staff_ids or []),
         night_shift_types=frozenset(night_types),
         agency_limits=agency_limits,
+        source_version_id=src["id"], source_revision=src.get("content_updated_at"),
+        cell_locks=cell_locks, input_revision=revision,
         naac=facility_code == "NAAC", adjacent_cells=adjacent, has_next_published=has_next,
         holidays=frozenset(day for day, row in cal_by_date.items()
                            if row.get("day_type") in {"public_holiday", "statutory_holiday"}),
@@ -780,6 +810,7 @@ def run_optimization(client, request: OptimizeRequest, *, persist: bool = True,
             _start_job(client, job_id)
         inputs = load_inputs(
             client, request.facility_id, request.period_id,
+            track_changes=persist,
             source_version_id=request.source_version_id,
             include_staff_ids=request.include_staff_ids,
             exclude_staff_ids=request.exclude_staff_ids,
@@ -800,6 +831,12 @@ def run_optimization(client, request: OptimizeRequest, *, persist: bool = True,
         if persist and any(res.status != SolveStatus.INFEASIBLE for res in solved):
             if inputs.naac:
                 definitions = _recovery_definitions(client, request.facility_id, inputs)
+                source = validation.load_snapshot(client, request.facility_id, inputs.source_version_id)
+                options, batches = _review_naac(request, inputs, solved, source, definitions)
+                result = _job_result(options, meta)
+                result.update(source_version_id=inputs.source_version_id, source_revision=inputs.source_revision)
+                option_store.save(request, job_id, source, batches, result, inputs.input_revision)
+                return OptimizeResponse(job_id=job_id, status=JobStatus.COMPLETED, roster_options=options)
             if request.writeback.archive_previous_auto:
                 _archive_previous(client, request.facility_id, request.period_id)
 
@@ -814,6 +851,10 @@ def run_optimization(client, request: OptimizeRequest, *, persist: bool = True,
         return OptimizeResponse(job_id=job_id, status=JobStatus.COMPLETED,
                                 roster_options=options)
     except Exception as exc:  # noqa: BLE001
+        if isinstance(exc, psycopg.Error):
+            error = RuntimeError("Unable to save roster options. Refresh the roster and retry.")
+            _fail_job(client, job_id, error)
+            raise error from None
         _fail_job(client, job_id, exc)
         raise
 
@@ -836,6 +877,121 @@ def _to_option(res, version_id) -> RosterOption:
         ),
         infeasible_reasons=list(res.infeasible_reasons),
     )
+
+
+def _naac_rest_rows(batch, inputs, source, definitions):
+    """Restore time off on the actual assignment dates, including prior-cycle recovery."""
+    staff = {s.id: s for s in inputs.staff}
+    occupied = set()
+    rest = {}
+    after_hash = set()
+    shifts = {s["id"]: s for s in batch["shifts"]}
+    version_id = batch["roster_versions"][0]["id"]
+
+    def recover(sid, day, code):
+        for target, required in naac_rules.recovery_days(day, code.upper()):
+            if inputs.period_start <= target <= inputs.period_end:
+                if code.endswith("#"):
+                    after_hash.add((sid, target))
+                rest[sid, target] = required
+
+    for cell in inputs.adjacent_cells:
+        if cell.staff_id in staff and cell.date < inputs.period_start:
+            recover(cell.staff_id, cell.date, cell.shift_type)
+    for row in batch["shift_assignments"]:
+        if row["staff_id"]:
+            sl = shifts[row["shift_id"]]
+            day = _as_date(sl["date"])
+            occupied.add((row["staff_id"], day))
+            recover(row["staff_id"], day, sl["shift_type"])
+
+    # Keep literal leave and other non-working codes. Only NO moves with its night.
+    source_shifts = {s["id"]: s for s in source.shifts}
+    for row in source.assignments:
+        sid = row.get("staff_id")
+        if sid not in staff or row.get("status") == "cancelled":
+            continue
+        sl = source_shifts[row["shift_id"]]
+        key = sid, _as_date(sl["date"])
+        if key in occupied:
+            continue
+        code = sl["shift_type"]
+        if key in rest:
+            if key in after_hash and not sl["is_working"] and code in ("O,", "DO", "OFF"):
+                rest[key] = code
+                definitions.setdefault(code, sl)
+                continue
+            if not sl["is_working"] and code not in ("O", "NO", rest[key]):
+                raise ValueError("Recovery conflicts with booked leave. Review the manual roster.")
+            continue
+        if sl["is_working"] or code == "NO":
+            if "O" in definitions:
+                rest[key] = "O"
+        else:
+            rest[key] = code
+            definitions.setdefault(code, sl)
+
+    for (sid, day), code in rest.items():
+        if (sid, day) in occupied:
+            raise ValueError("Work overlaps required recovery.")
+        definition = definitions[code]
+        shift_id = str(uuid4())
+        batch["shifts"].append({
+            "id": shift_id, "facility_id": inputs.facility_id, "roster_version_id": version_id,
+            "date": str(day), "shift_type": code, "start_time": definition.get("start_time"),
+            "end_time": definition.get("end_time"), "cross_midnight": bool(definition.get("cross_midnight")),
+            "unit_id": staff[sid].primary_unit_id, "required_rank": None, "required_count": 1,
+            "is_working": False, "segments": None, "paid_minutes": definition.get("paid_minutes"),
+        })
+        batch["shift_assignments"].append({
+            "id": str(uuid4()), "facility_id": inputs.facility_id, "shift_id": shift_id,
+            "staff_id": sid, "role": staff[sid].rank, "status": "assigned",
+            "is_agency": False, "tasks": [],
+        })
+
+
+def _review_naac(request, inputs, solved, source, definitions):
+    if source.version_content_updated_at != inputs.source_revision:
+        raise option_store.GenerationConflict("Roster changed. Refresh before generating again.")
+    options, batches = [], []
+    signatures = set()
+    slots = {sl.id: sl for sl in inputs.demand}
+    for res in solved:
+        if res.status == SolveStatus.INFEASIBLE or res.hard_violation_count:
+            options.append(_to_option(res, None))
+            continue
+        cells = {(a.staff_id, slots[a.slot_id].date, slots[a.slot_id].shift_type)
+                 for a in res.assignments if a.staff_id}
+        signature = frozenset(cells)
+        if signature in signatures:
+            options.append(_to_option(replace(
+                res, status=SolveStatus.UNKNOWN, constraint_score=0,
+                infeasible_reasons=("No additional distinct roster found within the time limit.",),
+            ), None))
+            continue
+        batch = _option_rows(request, inputs, res)
+        try:
+            _naac_rest_rows(batch, inputs, source, dict(definitions))
+        except ValueError as exc:
+            options.append(_to_option(replace(res, hard_violation_count=1, constraint_score=0,
+                                              infeasible_reasons=(str(exc),)), None))
+            continue
+        vid = batch["roster_versions"][0]["id"]
+        candidate = replace(
+            source, roster_version_id=vid, shifts=tuple(batch["shifts"]),
+            assignments=tuple(batch["shift_assignments"]), task_assignments=tuple(batch["task_assignments"]),
+        )
+        review = validation.validate_snapshot(candidate)
+        if not review["passes"]:
+            reasons = [v["message"] for v in review["violations"] if v["severity"] == "hard"]
+            rejected = replace(res, hard_violation_count=review["hard_violation_count"],
+                               constraint_score=0, infeasible_reasons=tuple(reasons))
+            options.append(_to_option(rejected, None))
+            continue
+        signatures.add(signature)
+        batches.append(batch)
+        options.append(_to_option(res, vid))
+    return options, batches
 
 
 def _archive_previous(client, facility_id, period_id) -> None:
@@ -1070,32 +1226,19 @@ def _writeback_part_time_cl(client, facility_id: str, version_id: str,
         occupied.add((staff.id, recovery_day))
 
 
-def _writeback_version(client, request, inputs, res, definitions=None) -> str:
-    # SQL: insert into roster_versions
-    #        (facility_id, period_id, version_type, label, status, created_by)
-    #      values (:facility_id, :period_id, :plan_mode, :label, 'draft', :created_by)
-    #      returning id
-    version_id = (client.table("roster_versions").insert({
-        "facility_id": request.facility_id, "period_id": request.period_id,
+def _option_rows(request, inputs, res):
+    # Allocate keys before inserting. REST responses can be capped or reordered.
+    version_id = str(uuid4())
+    version = {
+        "id": version_id, "facility_id": request.facility_id, "period_id": request.period_id,
         "version_type": str(res.plan_mode), "label": f"{res.label} · auto",
         "status": RosterStatus.DRAFT, "created_by": request.created_by,
-    }).execute().data[0]["id"])
-
-    # one fresh shift per demand slot; keep source-slot -> new-shift id map
-    #
-    # SQL (once per demand slot - an N-statement loop, not a single multi-row insert,
-    #      because each returned shift id has to be mapped back to its solver slot):
-    #      insert into shifts
-    #        (facility_id, roster_version_id, date, shift_type, start_time, end_time,
-    #         cross_midnight, unit_id, required_rank, required_count, is_working,
-    #         segments, paid_minutes)
-    #      values (:facility_id, :version_id, :date, :shift_type, :start_time,
-    #              :end_time, :cross_midnight, :unit_id, :required_rank,
-    #              :required_count, true, :segments::jsonb, :paid_minutes)
-    #      returning id
-    slot_to_shift: dict[str, str] = {}
+    }
+    slot_to_shift = {sl.id: str(uuid4()) for sl in inputs.demand}
+    shifts = []
     for sl in inputs.demand:
-        new_id = (client.table("shifts").insert({
+        shifts.append({
+            "id": slot_to_shift[sl.id],
             "facility_id": request.facility_id, "roster_version_id": version_id,
             "date": str(sl.date), "shift_type": sl.shift_type,
             "start_time": _min_to_time(sl.start_min), "end_time": _min_to_time(sl.end_min),
@@ -1108,16 +1251,11 @@ def _writeback_version(client, request, inputs, res, definitions=None) -> str:
             # carry the split-shift shape through, else a solver option would
             # silently re-inflate an A/N shift back to its elapsed span
             "segments": _segments_json(sl.segments), "paid_minutes": sl.duration_min,
-        }).execute().data[0]["id"])
-        slot_to_shift[sl.id] = new_id
+        })
 
-    solved_assignments = [
-        assignment for assignment in res.assignments
-        if assignment.slot_id in slot_to_shift
-    ]
     slot_by_id = {slot.id: slot for slot in inputs.demand}
     rows = [{
-        "facility_id": request.facility_id,
+        "id": str(uuid4()), "facility_id": request.facility_id,
         "shift_id": slot_to_shift[assignment.slot_id],
         "staff_id": assignment.staff_id,
         "role": assignment.role,
@@ -1125,25 +1263,13 @@ def _writeback_version(client, request, inputs, res, definitions=None) -> str:
         "is_agency": assignment.is_agency,
         **({"tasks": [t.code for t in slot_by_id[assignment.slot_id].tasks
                       if t.staff_id == assignment.staff_id]} if inputs.naac else {}),
-    } for assignment in solved_assignments]
-    inserted_assignments = []
-    if rows:
-        # SQL: insert into shift_assignments
-        #        (facility_id, shift_id, staff_id, role, status, is_agency)
-        #      values (...), (...), ...      -- one tuple per solver assignment
-        #      returning *
-        inserted_assignments = (
-            client.table("shift_assignments").insert(rows).execute().data
-        )
-
-    if inputs.naac and any(slot.tasks for slot in inputs.demand):
-        _write_duty_tasks(client, request.facility_id, version_id, inputs.demand,
-                          slot_to_shift, inserted_assignments)
+    } for assignment in res.assignments]
+    tasks = _duty_task_rows(request.facility_id, version_id, inputs.demand, slot_to_shift, rows)
 
     # Synthetic solver fills have both a roster cell and a linked purchase/cost
     # record. Downstream KPI code can deduplicate the two using the foreign keys.
     agency_rows = []
-    for solved, inserted in zip(solved_assignments, inserted_assignments):
+    for solved, inserted in zip(res.assignments, rows, strict=True):
         if not solved.is_agency:
             continue
         slot = slot_by_id[solved.slot_id]
@@ -1164,32 +1290,14 @@ def _writeback_version(client, request, inputs, res, definitions=None) -> str:
             "cost": cost,
             "reason": "Solver coverage fill",
         })
-    if agency_rows:
-        client.table("agency_assignments").insert(agency_rows).execute()
-
-    _writeback_night_recovery(
-        client, request.facility_id, version_id, inputs, solved_assignments, definitions
-    )
-    _writeback_part_time_cl(
-        client, request.facility_id, version_id, inputs, solved_assignments
-    )
-
-    # SQL: insert into roster_option_scores
-    #        (facility_id, roster_version_id, plan_mode, constraint_score,
-    #         hard_violation_count, soft_penalty_total, objective_weights_json,
-    #         infeasible_reasons_json)
-    #      values (:facility_id, :version_id, :plan_mode, :constraint_score,
-    #              :hard_violation_count, :soft_penalty_total,
-    #              :weights::jsonb, :infeasible_reasons::jsonb)
-    #      returning *
-    client.table("roster_option_scores").insert({
+    score = {
         "facility_id": request.facility_id, "roster_version_id": version_id,
         "plan_mode": str(res.plan_mode), "constraint_score": res.constraint_score,
         "hard_violation_count": res.hard_violation_count,
         "soft_penalty_total": res.soft_penalty_total,
         "objective_weights_json": res.weights,
         "infeasible_reasons_json": list(res.infeasible_reasons),
-    }).execute()
+    }
 
     vrows = [{
         "facility_id": request.facility_id, "roster_version_id": version_id,
@@ -1197,18 +1305,26 @@ def _writeback_version(client, request, inputs, res, definitions=None) -> str:
         "shift_id": slot_to_shift.get(v.slot_id) if v.slot_id else None,
         "severity": v.severity, "message": v.message, "resolved": False,
     } for v in res.violations]
-    if vrows:
-        # SQL: insert into violation_log
-        #        (facility_id, roster_version_id, rule_code, shift_id, severity,
-        #         message, resolved)
-        #      values (...), (...), ...      -- one tuple per solver violation
-        #      returning *
-        client.table("violation_log").insert(vrows).execute()
+    return {
+        "roster_versions": [version], "shifts": shifts, "shift_assignments": rows,
+        "task_assignments": tasks, "agency_assignments": agency_rows,
+        "roster_option_scores": [score], "violation_log": vrows,
+    }
 
+
+def _writeback_version(client, request, inputs, res, definitions=None) -> str:
+    rows = _option_rows(request, inputs, res)
+    version_id = rows["roster_versions"][0]["id"]
+    for table, batch in rows.items():
+        for start in range(0, len(batch), 500):
+            client.table(table).insert(batch[start:start + 500]).execute()
+    _writeback_night_recovery(
+        client, request.facility_id, version_id, inputs, res.assignments, definitions
+    )
+    _writeback_part_time_cl(client, request.facility_id, version_id, inputs, res.assignments)
     return version_id
 
 
-# ── optimization_jobs lifecycle ──────────────────────────────────────────────
 def enqueue_optimization(client, request: OptimizeRequest) -> str:
     """Insert a PENDING job and return its id immediately; the HTTP layer runs
     ``run_optimization(..., job_id=job_id)`` in the background so the request doesn't
@@ -1254,10 +1370,15 @@ def _start_job(client, job_id: str) -> None:
     }).eq("id", job_id).execute())
 
 
-def _complete_job(client, job_id: str, options, *, meta: dict | None = None) -> None:
+def _job_result(options, meta) -> dict:
     result = {"roster_options": [o.model_dump(mode="json") for o in options]}
     if meta:
         result["pareto"] = meta
+    return result
+
+
+def _complete_job(client, job_id: str, options, *, meta=None) -> None:
+    result = _job_result(options, meta)
     # SQL: update optimization_jobs
     #      set status = 'completed', result_json = :result::jsonb, completed_at = now()
     #      where id = :job_id

@@ -196,6 +196,7 @@ class OptimizeResponse(BaseModel):
 class JobView(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str
+    period_id: str | None = None
     status: JobStatus
     plan_mode: str | None = None
     result_json: dict | None = None
@@ -258,6 +259,7 @@ class VersionOut(BaseModel):
     id: str
     period_id: str | None = None
     version_type: str
+    content_updated_at: str | None = None
     label: str | None = None
     status: str
     published_at: str | None = None

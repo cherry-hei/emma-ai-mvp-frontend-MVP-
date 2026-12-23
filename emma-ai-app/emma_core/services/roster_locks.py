@@ -151,7 +151,15 @@ def live_for_period(client, facility_id: str, start: Date | str,
     #      where facility_id = :facility_id and date between :start and :end
     #        and released_at is null
     #      order by date
-    return (client.table("roster_cell_locks").select("*")
-            .eq("facility_id", facility_id)
-            .gte("date", iso(start)).lte("date", iso(end))
-            .is_("released_at", "null").order("date").execute().data)
+    rows = []
+    while True:
+        page = (client.table("roster_cell_locks").select("*", count="exact")
+                .eq("facility_id", facility_id)
+                .gte("date", iso(start)).lte("date", iso(end))
+                .is_("released_at", "null").order("date").order("id")
+                .range(len(rows), len(rows) + 499).execute())
+        rows.extend(page.data)
+        if page.count == len(rows) and len({r["id"] for r in rows}) == len(rows):
+            return rows
+        if not page.data or page.count is None or len(rows) >= page.count:
+            raise ValueError("Approved duties changed while loading. Refresh the roster.")

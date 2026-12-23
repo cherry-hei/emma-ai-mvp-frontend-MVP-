@@ -760,29 +760,77 @@ async function downloadFile(path: string, format: 'csv' | 'xlsx' | 'pdf', fallba
 // Enqueue a solve and wait for the resulting options.
 export async function optimizeAndPoll(
   periodId: string,
-  opts: { onStatus?: (s: string) => void; intervalMs?: number; timeoutMs?: number; sourceVersionId?: string } = {},
+  opts: {
+    onStatus?: (s: string) => void
+    intervalMs?: number
+    timeoutMs?: number
+    sourceVersionId?: string
+    signal?: AbortSignal
+    resumeKey?: string
+  } = {},
 ): Promise<RosterOption[]> {
-  const { onStatus, intervalMs = 1500, timeoutMs = 120_000, sourceVersionId } = opts
-  const { job_id } = await api.optimizeRoster({ period_id: periodId, source_version_id: sourceVersionId })
+  const { onStatus, intervalMs = 2000, timeoutMs = 720_000, sourceVersionId, signal, resumeKey } = opts
+  const storage = resumeKey ? window.sessionStorage : null
+  const key = `roster-job:${resumeKey}:${periodId}`
+  const pending = storage?.getItem(key)
+  const jobId = pending || (await api.optimizeRoster({ period_id: periodId, source_version_id: sourceVersionId })).job_id
+  if (typeof jobId !== 'string' || !/^[a-zA-Z0-9-]+$/.test(jobId)) {
+    storage?.removeItem(key)
+    throw new Error('Missing generation reference. Refresh the roster.')
+  }
+  storage?.setItem(key, jobId)
+  signal?.throwIfAborted()
   onStatus?.('pending')
   const deadline = Date.now() + timeoutMs
   let transientFails = 0
   for (;;) {
     await new Promise((r) => setTimeout(r, intervalMs))
-    if (Date.now() > deadline) throw new Error('optimization timed out')
+    signal?.throwIfAborted()
     let job: JobView
     try {
-      job = await api.job(job_id)
+      job = await api.job(jobId)
       transientFails = 0
     } catch (e) {
       // tolerate a few transient poll failures (network blip) before giving up
-      if (++transientFails >= 3) throw e
+      if (++transientFails >= 3) {
+        if (e instanceof Error && e.message === 'optimization job not found') storage?.removeItem(key)
+        throw e
+      }
       continue
     }
+    signal?.throwIfAborted()
+    if (job?.id !== jobId || (job.period_id && job.period_id !== periodId)) {
+      storage?.removeItem(key)
+      throw new Error('Unexpected generation response.')
+    }
     onStatus?.(job.status)
-    if (job.status === 'completed') return job.result_json?.roster_options ?? []
+    if (job.status === 'completed') {
+      storage?.removeItem(key)
+      const options = job.result_json?.roster_options
+      if (!Array.isArray(options) || !options.length || options.some(o => !o?.kpi || !o.plan_mode || !Array.isArray(o.infeasible_reasons))) {
+        throw new Error('No roster options returned. Refresh the roster.')
+      }
+      const result = job.result_json
+      if (result?.source_version_id) {
+        const versions = await api.rosterVersions(periodId)
+        signal?.throwIfAborted()
+        const source = versions.find(v => v.version_type === 'manual')
+        if (source?.id !== result.source_version_id || !result.source_revision ||
+            source.content_updated_at !== result.source_revision || source.status === 'archived' ||
+            options.some(o => o.roster_version_id && !versions.some(v =>
+              v.id === o.roster_version_id && v.status === 'draft' && v.version_type === o.plan_mode))) {
+          throw new Error('This roster changed. Refresh and generate new options.')
+        }
+      }
+      return options
+    }
     if (job.status === 'failed') {
+      storage?.removeItem(key)
       throw new Error((job.error_json as { message?: string } | null)?.message || 'optimization failed')
+    }
+    if (Date.now() > deadline) {
+      storage?.removeItem(key)
+      throw new Error('Generation is taking longer than expected. Refresh the roster to check saved drafts.')
     }
   }
 }

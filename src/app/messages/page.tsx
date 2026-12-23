@@ -13,7 +13,10 @@ function mergeMessages(current: DirectMessage[], incoming: DirectMessage[]): Dir
   // write prevents an older poll response from erasing it while replicas catch up.
   const byId = new Map<string, DirectMessage>()
   current.forEach((message) => byId.set(message.id, message))
-  incoming.forEach((message) => byId.set(message.id, message))
+  incoming.forEach((message) => {
+    const prior = byId.get(message.id)
+    byId.set(message.id, prior?.read_at && !message.read_at ? prior : message)
+  })
   return [...byId.values()].sort((a, b) => a.created_at.localeCompare(b.created_at))
 }
 
@@ -49,6 +52,8 @@ export default function MessagesPage() {
   const selectedIdRef = useRef<string | null>(null)
   const inputRef = useRef('')
   const draftsByContact = useRef<Record<string, string>>({})
+  const threadBox = useRef<HTMLDivElement>(null)
+  const marking = useRef(new Set<string>())
 
   const [contacts, setContacts] = useState<MessageContact[]>([])
   const [messages, setMessages] = useState<DirectMessage[]>([])
@@ -63,7 +68,8 @@ export default function MessagesPage() {
     subtitle: '與同一院舍已開通帳戶的同事直接聯絡。',
     privacyNote: '訊息只會使用已登入帳戶及院舍範圍的服務；此頁不會建立示範對話或把訊息儲存在瀏覽器。',
     contacts: '已開通的聯絡人',
-    noContacts: '暫未有可聯絡的已開通帳戶。',
+    noContacts: '此帳戶未有可聯絡的同事。請使用院長或護理經理帳戶聯絡同一院舍的前線員工。',
+    refresh: '重新整理',
     select: '選擇一位聯絡人以查看對話。',
     back: '返回聯絡人',
     loading: '正在載入訊息…',
@@ -86,7 +92,8 @@ export default function MessagesPage() {
     subtitle: 'Direct contact with provisioned accounts in the same facility.',
     privacyNote: 'Messages use the signed-in account and facility-scoped service only; this page creates no demo conversations and stores none in the browser.',
     contacts: 'Provisioned contacts',
-    noContacts: 'No provisioned contacts are available.',
+    noContacts: 'No contacts for this account. Use a superintendent or nurse manager account to message staff at the same facility.',
+    refresh: 'Refresh',
     select: 'Choose a contact to view the conversation.',
     back: 'Back to contacts',
     loading: 'Loading messages…',
@@ -148,7 +155,7 @@ export default function MessagesPage() {
       // transient failure. The visible alert and retry remain explicit.
       setIssue('load')
     } finally {
-      if (generation === requestGeneration.current && request === loadRequest.current && !silent) {
+      if (generation === requestGeneration.current && request === loadRequest.current) {
         setLoading(false)
       }
     }
@@ -164,6 +171,7 @@ export default function MessagesPage() {
     contentGeneration.current += 1
     sendingRef.current = false
     draftsByContact.current = {}
+    marking.current = new Set()
     selectedIdRef.current = null
     inputRef.current = ''
     setContacts([])
@@ -178,10 +186,17 @@ export default function MessagesPage() {
   useEffect(() => {
     if (!sessionKey) return
     void load()
-    const timer = window.setInterval(() => {
+    const refresh = () => {
       if (document.visibilityState === 'visible' && navigator.onLine) void load(true)
-    }, POLL_INTERVAL_MS)
-    return () => window.clearInterval(timer)
+    }
+    const timer = window.setInterval(refresh, POLL_INTERVAL_MS)
+    window.addEventListener('focus', refresh)
+    window.addEventListener('online', refresh)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+      window.removeEventListener('online', refresh)
+    }
   }, [load, sessionKey])
 
   const knownMessages = useMemo(() => {
@@ -212,12 +227,22 @@ export default function MessagesPage() {
     selectedIdRef.current = contact.id
     setSelectedId(contact.id)
     setDraft(draftsByContact.current[contact.id] ?? '')
+  }, [rememberDraft, setDraft])
 
-    const unread = unreadFor(contact.id)
+  useEffect(() => {
+    if (threadBox.current) threadBox.current.scrollTop = threadBox.current.scrollHeight
+  }, [selectedId, thread.at(-1)?.id])
+
+  useEffect(() => {
+    if (!active || document.visibilityState !== 'visible') return
+    const contact = active
+    const inFlight = marking.current
+    const unread = unreadFor(contact.id).filter(m => !inFlight.has(m.id))
     if (!unread.length) return
+    unread.forEach(m => inFlight.add(m.id))
 
     const generation = requestGeneration.current
-    const viewRequest = ++openRequest.current
+    const viewRequest = openRequest.current
     contentGeneration.current += 1
     void (async () => {
       try {
@@ -225,23 +250,24 @@ export default function MessagesPage() {
         const confirmed = confirmations.every((message, index) =>
           message.id === unread[index].id &&
           message.sender_profile_id === contact.id &&
+          message.recipient_profile_id === unread[index].recipient_profile_id &&
           message.read_at !== null)
         if (!confirmed) throw new Error('Read status was not confirmed.')
         if (generation !== requestGeneration.current ||
             viewRequest !== openRequest.current ||
             selectedIdRef.current !== contact.id) return
-        // A confirmed response is re-read before the UI renders a read receipt.
-        // Retire any poll that began while this status update was pending.
         contentGeneration.current += 1
-        void load(true)
+        setMessages(current => mergeMessages(current, confirmations))
       } catch {
         if (generation !== requestGeneration.current ||
             viewRequest !== openRequest.current ||
             selectedIdRef.current !== contact.id) return
         setIssue('read')
+      } finally {
+        unread.forEach(m => inFlight.delete(m.id))
       }
     })()
-  }, [load, rememberDraft, setDraft, unreadFor])
+  }, [active, unreadFor])
 
   const closeContact = useCallback(() => {
     if (sendingRef.current || !selectedIdRef.current) return
@@ -315,6 +341,8 @@ export default function MessagesPage() {
         <section className={`${showChat ? 'hidden md:flex' : 'flex'} min-w-0 w-full flex-col border-r border-pink-100 md:w-[min(340px,36vw)] md:flex-none`} aria-label={L.contacts}>
           <header className="border-b border-pink-100 px-4 py-4 sm:px-5">
             <h1 className="text-lg font-bold text-slate-900">{L.title}</h1>
+            <button type="button" onClick={() => void load()} disabled={loading || sending}
+              className="float-right text-sm font-semibold text-pink-700 disabled:opacity-50">{L.refresh}</button>
             <p className="emma-reflow-text mt-0.5 break-words text-xs text-slate-500 [overflow-wrap:anywhere]">{L.subtitle}</p>
             <p className="emma-reflow-text mt-3 break-words rounded-xl border border-pink-100 bg-pink-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600 [overflow-wrap:anywhere]">{L.privacyNote}</p>
           </header>
@@ -361,7 +389,7 @@ export default function MessagesPage() {
               </div>
             </header>
 
-            <div className="min-h-0 flex-1 overflow-y-auto bg-pink-50/40 px-4 py-4 sm:px-5">
+            <div ref={threadBox} className="min-h-0 flex-1 overflow-y-auto bg-pink-50/40 px-4 py-4 sm:px-5">
               {loading ? <p className="mb-3 text-xs text-slate-500">{L.loading}</p> : null}
               {!loading && thread.length === 0 ? <p className="mt-10 text-center text-sm text-slate-500">{L.noMessages}</p> : null}
               <div className="space-y-3">

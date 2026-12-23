@@ -57,6 +57,43 @@ async function loadApi() {
   return import(`./api.ts?test=${Date.now()}-${Math.random()}`)
 }
 
+test('generation resumes one job and rejects a changed manual roster', async () => {
+  const previous = { preview: process.env.NEXT_PUBLIC_INTEGRATION_PREVIEW, fetch: globalThis.fetch, window: globalThis.window }
+  try {
+    installBrowser()
+    window.sessionStorage = new MemoryStorage()
+    const { api, optimizeAndPoll } = await loadApi()
+    let starts = 0
+    api.optimizeRoster = async () => ({ job_id: 'job-' + ++starts })
+    api.job = async id => ({
+      id, period_id: 'p', status: 'completed',
+      result_json: {
+        source_version_id: 'manual', source_revision: 'before',
+        roster_options: [{ plan_mode: 'A', roster_version_id: 'a', kpi: {}, infeasible_reasons: [] }],
+      },
+    })
+    let revision = 'before'
+    api.rosterVersions = async () => [
+      { id: 'manual', version_type: 'manual', content_updated_at: revision },
+      { id: 'a', version_type: 'A', status: 'draft' },
+    ]
+    const opts = { resumeKey: 'home:user', intervalMs: 1 }
+    const controller = new AbortController()
+    const running = optimizeAndPoll('p', { ...opts, signal: controller.signal })
+    controller.abort()
+    await assert.rejects(running, /abort/i)
+    assert.equal((await optimizeAndPoll('p', opts))[0].roster_version_id, 'a')
+    assert.equal(starts, 1)
+    revision = 'after'
+    await assert.rejects(optimizeAndPoll('p', opts), /changed/)
+    assert.equal(starts, 2)
+    api.job = async id => ({ id, status: 'completed', result_json: {} })
+    await assert.rejects(optimizeAndPoll('p', opts), /No roster options/)
+  } finally {
+    restoreEnvironment(previous)
+  }
+})
+
 function restoreEnvironment(previous) {
   if (previous.preview === undefined) delete process.env.NEXT_PUBLIC_INTEGRATION_PREVIEW
   else process.env.NEXT_PUBLIC_INTEGRATION_PREVIEW = previous.preview

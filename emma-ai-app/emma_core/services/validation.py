@@ -20,7 +20,7 @@ from typing import Iterable, Mapping
 from .. import naac_rules
 from ..constants import can_cover_rank
 from ..shifttime import duty_segments, envelope, paid_minutes, to_minutes
-from . import compliance, scheduling
+from . import compliance, roster_locks, scheduling
 from ._common import assignments_for_shifts, check_revision, version_rows
 from .organisations import org_id_for
 
@@ -134,6 +134,7 @@ class RosterSnapshot:
     adjacent_cells: tuple[dict, ...] = ()
     has_next_published: bool = False
     adjacent_revisions: tuple[dict, ...] = ()
+    cell_locks: tuple[dict, ...] = ()
 
     @property
     def period_days(self) -> int:
@@ -319,6 +320,16 @@ def evaluate_core_constraints(snapshot: RosterSnapshot) -> list[dict]:
                 ))
         if staff and shift.get("is_working", True):
             shifts_by_staff[staff["id"]].append(shift)
+
+    for lock in snapshot.cell_locks:
+        duties = [s["shift_type"] for s in shifts_by_staff[lock["staff_id"]]
+                  if _as_date(s["date"]) == _as_date(lock["date"])]
+        required = [lock["shift_type"]] if lock["lock_type"] == "pin" else []
+        if duties != required:
+            violations.append(_violation(
+                "assignment_eligibility", "Roster conflicts with an approved duty or day off.",
+                staff_id=lock["staff_id"], on_date=lock["date"], details={"lock_id": lock["id"]},
+            ))
 
     # Required count is meaningful for generated demand slots and unassigned
     # manual slots.  Phase 4 overlays/floor rules are evaluated separately.
@@ -2047,7 +2058,7 @@ def _snapshot_digest(snapshot: RosterSnapshot) -> str:
     if snapshot.facility.get("code") == "NAAC":
         payload["naac_rules"] = naac_rules.VERSION
     for item in fields(snapshot):
-        if item.name in {"adjacent_cells", "has_next_published", "adjacent_revisions"} and not getattr(snapshot, item.name):
+        if item.name in {"adjacent_cells", "has_next_published", "adjacent_revisions", "cell_locks"} and not getattr(snapshot, item.name):
             continue
         if item.name in {"facility_id", "roster_version_id"}:
             continue
@@ -2350,7 +2361,9 @@ def load_snapshot(client, facility_id: str, roster_version_id: str) -> RosterSna
     )
     adjacent, has_next = (), False
     revisions = []
+    locks = ()
     if facility.get("code") == "NAAC":
+        locks = tuple(roster_locks.live_for_period(client, facility_id, period_start, period_end))
         adjacent, has_next = adjacent_naac_cells(
             client, facility_id, period_start, period_end, revisions=revisions,
         )
@@ -2385,6 +2398,7 @@ def load_snapshot(client, facility_id: str, roster_version_id: str) -> RosterSna
             _load_prior_nights(client, facility_id, period_start)
         ),
         adjacent_cells=adjacent, has_next_published=has_next, adjacent_revisions=tuple(revisions),
+        cell_locks=locks,
         roi_settings=roi_rows[0] if roi_rows else None,
     )
 

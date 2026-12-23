@@ -98,6 +98,20 @@ def _roster(*codes_by_offset, staff_id="staff-1"):
     return shifts, assignments
 
 
+def test_approved_duty_changes_invalidate_review_even_when_shifts_are_unchanged():
+    from emma_core.services.validation import _snapshot_digest, evaluate_core_constraints
+
+    source = _naac_snapshot(*_roster((0, "A9")))
+    pin = dict(id="pin", date=_day(0), staff_id="staff-1", lock_type="pin", shift_type="A9")
+    pinned = replace(source, cell_locks=(pin,))
+    assert _snapshot_digest(source) != _snapshot_digest(pinned)
+    assert not any(v["details"].get("lock_id") for v in evaluate_core_constraints(pinned))
+    for change in (dict(shift_type="A7"), dict(lock_type="forbid", shift_type=None)):
+        stale = replace(source, cell_locks=({**pin, **change},))
+        assert any(v["details"].get("lock_id") == "pin" and v["severity"] == "hard"
+                   for v in evaluate_core_constraints(stale))
+
+
 # ── the code grammar (2.3) ───────────────────────────────────────────────────
 @pytest.mark.parametrize(("code", "start", "end", "minutes"), [
     ("A7",      "07:00", "15:00", 480),    # letter A = 8h, digits = start

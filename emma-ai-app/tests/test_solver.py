@@ -50,6 +50,40 @@ def inputs(staff, demand, *, days=2, **kw):
                         demand=tuple(demand), **kw)
 
 
+def test_naac_seed_covers_duties_without_overriding_approved_cells_or_audit():
+    from dataclasses import replace
+    from emma_core.solver.inputs import DutyTask
+    from emma_core.solver.model import eligible
+
+    staff, demand = [], []
+    for rank, codes in {
+        "WA": ["A7"] * 3 + ["P2"] * 4,
+        "WW": ["A7#", "A7", "A7"],
+        "SW": ["A230#", "A1", "A1"],
+        "RN": ["A7"],
+        "HW": ["P2"],
+    }.items():
+        for i, code in enumerate(codes):
+            sid = f"{rank}{i}"
+            staff.append(person(sid, rank))
+            shift = slot(sid, 0, code, P if code == "P2" else (480, 960, False), rank, agency=False)
+            demand.append(replace(shift, source_staff=(sid,), requires_medication=False))
+    day = demand[0].date
+    data = inputs(staff, demand, days=1, naac=True, cell_locks=(("WA0", day, "P2"),))
+    for result in build_and_solve(data, limits=LIM):
+        assert result.status in (SolveStatus.OPTIMAL, SolveStatus.FEASIBLE)
+        assert result.hard_violation_count == 0
+        assert len(result.assignments) == len(demand)
+        assert any(a.staff_id == "WA0" and a.slot_id in {"WA3", "WA4", "WA5", "WA6"}
+                   for a in result.assignments)
+    hw = staff[-1]
+    task = DutyTask(hw.id, "med", "id", requires_audit=True)
+    assert eligible(hw, demand[-1], data)
+    assert not eligible(hw, replace(demand[-1], tasks=(task,)), data)
+    off = replace(data, cell_locks=(("HW0", day, None),))
+    assert solve_plan(off, PlanMode.A, LIM).hard_violation_count > 0
+
+
 def _no_conflict(res, demand, rest=660):
     by_slot = {d.id: d for d in demand}
     per_staff: dict[str, list] = {}
