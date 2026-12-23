@@ -237,6 +237,32 @@ def test_missing_unit_census_never_passes_as_zero(monkeypatch):
     assert qa._check_day(*args, qa._breach_facts)[1]["total_breach_minutes"] == 360
 
 
+def test_unit_does_not_inherit_whole_home_pass_or_hide_known_failure(monkeypatch):
+    window = {"time_window_start": "10:00", "time_window_end": "16:00"}
+    rules = [dict(window, ratio_residents_per_staff=20)]
+    residents = [{"unit_id": "other", "resident_count": 0}]
+    monkeypatch.setattr(qa.compliance, "load_ratio_day", lambda *a: (rules, residents, {}, []))
+    args = (None, "f", date(2026, 12, 26), "draft", "u")
+    assert qa._check_day(*args, qa._ratio_facts) == (
+        "no_data", {"date": "2026-12-26", "ratio_pending": "both"})
+    rules.extend([dict(window, unit_id="u", min_staff_any_rank=1),
+                  dict(window, unit_id="u", ratio_residents_per_staff=20)])
+    for check in (qa._ratio_facts, qa._breach_facts):
+        verdict, facts = qa._check_day(*args, check)
+        assert verdict == "not_compliant" and facts["pending_checks"] == 1
+        assert "1 of 1" in qa._pending_ratio(facts, False)
+        assert "缺少相應的住客人數" in qa._pending_ratio(facts, True)
+        rules[1]["min_staff_any_rank"] = 0
+        assert qa._check_day(*args, check)[0] == "no_data"
+        rules[1]["min_staff_any_rank"] = 1
+
+
+def test_chinese_question_cannot_silently_check_another_date():
+    result = qa.ask(None, "f", "請查2026-12-26的人手比例", on_date=date(2026, 12, 25),
+                    roster_version_id="v", gateway=gw())
+    assert result.verdict == "needs_detail" and result.missing == ["on_date"]
+
+
 def test_an_instruction_in_the_question_cannot_change_the_verdict(ratio_check):
     ratio_check("not_compliant", SHORTFALL)
     answer = qa.ask(

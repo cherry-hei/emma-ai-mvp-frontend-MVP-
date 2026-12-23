@@ -272,7 +272,7 @@ export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersi
                 {notes.map(note => <p key={note}>{note}</p>)}
               </div>
             )}
-            {explain && !answer.explained && (answer.verdict === 'compliant' || answer.verdict === 'not_compliant') && (
+            {explain && !answer.explained && !answer.facts.ratio_pending && (answer.verdict === 'compliant' || answer.verdict === 'not_compliant') && (
               <div className="rounded-xl border border-amber-400/25 bg-amber-400/10 p-3 text-[10px] leading-relaxed text-amber-200">
                 {isZH ? 'AI解釋現時不可用或被安全檢查拒絕；以上答案直接來自deterministic evidence。' : 'AI wording was unavailable or rejected by a safety check. The answer above comes directly from deterministic evidence.'}
               </div>

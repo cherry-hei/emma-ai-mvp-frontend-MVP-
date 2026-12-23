@@ -242,6 +242,15 @@ def _pending_ratio(facts, chinese):
         why = {"rules": "the applicable ratio rules", "counts": "matching resident counts",
                "both": "ratio rules and resident counts"}[reason]
         text = f"On {day}, staff-to-resident ratios and breach minutes are unknown. Please provide {why}."
+    if facts.get("pending_checks"):
+        missing = facts["pending_checks"]
+        checked = len(facts.get("checks") or facts.get("windows") or [])
+        failed = len(facts.get("failing") or facts.get("breached") or [])
+        if chinese:
+            text = f"{day} 已檢查 {checked} 項，其中 {failed} 項未達標。另有 {missing} 項缺少相應的住客人數，未能核實。"
+        else:
+            text = (f"On {day}, {failed} of {checked} available checks failed. "
+                    f"Checks awaiting matching resident counts: {missing}.")
     coverage = facts.get("nursing_coverage")
     if coverage is None:
         return text
@@ -275,23 +284,30 @@ def _staffing_check(client, facility_id, params, compute):
 def _check_day(client, facility_id, day, version_id, unit_id, compute):
     rules, residents, shifts, assignments = compliance.load_ratio_day(client, facility_id, day, version_id)
     if unit_id:
-        rules = [r for r in rules if r.get("unit_id") in (None, unit_id)]
-        if not rules:
-            residents = [r for r in residents if r.get("unit_id") == unit_id]
-    if rules and all(compliance.has_denominator(rule, residents) for rule in rules):
-        return compute(facility_id, day, (rules, residents, shifts, assignments))
-
-    reason = "counts" if rules else "rules"
-    if not rules and not any(r.get("resident_count") is not None for r in residents):
-        reason = "both"
-    facts = {"date": str(day), "ratio_pending": reason}
+        # Whole-home totals cannot establish coverage for one floor.
+        rules = [r for r in rules if r.get("unit_id") == unit_id]
+        residents = [r for r in residents if r.get("unit_id") == unit_id]
+    ready = [r for r in rules if compliance.has_denominator(r, residents)]
+    verdict, facts = "no_data", {"date": str(day)}
+    if ready:
+        result, facts = compute(facility_id, day, (ready, residents, shifts, assignments))
+        if len(ready) == len(rules):
+            return result, facts
+        if result == "not_compliant":
+            verdict = result
+        facts["pending_checks"] = len(rules) - len(ready)
+    if rules:
+        facts["ratio_pending"] = "counts"
+    else:
+        has_counts = any(r.get("resident_count") is not None for r in residents)
+        facts["ratio_pending"] = "rules" if has_counts else "both"
     if not unit_id and assignments:
         facilities = client.table("facilities").select("code").eq("id", facility_id).execute().data
         if facilities and facilities[0]["code"] == "NAAC":
             coverage = _nursing_coverage(client, facility_id, shifts, assignments)
             if coverage is not None:
                 facts["nursing_coverage"] = coverage
-    return "no_data", facts
+    return verdict, facts
 
 
 CHECKS = {
@@ -349,7 +365,7 @@ def ask(client, facility_id: str, question: str, *,
                 "roster draft, you mean.")
         return Answer(intent=intent, verdict=intent, text=text)
 
-    dates = set(re.findall(r"\b\d{4}-\d{2}-\d{2}\b", question))
+    dates = set(re.findall(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", question))
     if len(dates) > 1 or (dates and on_date and str(on_date) not in dates):
         return Answer(intent=intent, verdict="needs_detail", text="Please confirm one date for this check.", missing=["on_date"])
     if dates and on_date is None:
@@ -357,7 +373,7 @@ def ask(client, facility_id: str, question: str, *,
             on_date = Date.fromisoformat(next(iter(dates)))
         except ValueError:
             return Answer(intent=intent, verdict="needs_detail", text="Please provide a valid date.", missing=["on_date"])
-    if client is not None and (unit_id or re.search(r"\bfloor\s*\d|\d\s*/?\s*[fF]\b|\d樓", question)):
+    if client is not None and (unit_id or re.search(r"\bfloor\s*\d|\d\s*/?\s*[fF]\b|\d樓", question, re.I)):
         units = client.table("facility_units").select("id,code,name").eq("facility_id", facility_id).execute().data
         if unit_id and not any(row["id"] == unit_id for row in units):
             raise ValueError("facility unit not found")
@@ -387,7 +403,7 @@ def ask(client, facility_id: str, question: str, *,
     if verdict == "needs_detail":
         return Answer(intent=intent, verdict=verdict, missing=["roster_version_id", "on_date"],
                       text="Select a roster version and a date in its period.")
-    if verdict == "no_data" and facts.get("ratio_pending"):
+    if facts.get("ratio_pending"):
         return Answer(intent=intent, verdict=verdict, facts=facts,
                       text=_pending_ratio(facts, bool(privacy.CJK.search(question))))
     plain = _plain_text(intent, verdict, facts)
