@@ -105,6 +105,9 @@ export default function ComplianceQaPanel({ isZH, date: initialDate, rosterVersi
     const { ratio_pending, nursing_coverage } = answer.facts
     if (!ratio_pending) return Object.entries(answer.facts).filter(([key]) => key !== 'naac_review')
     const rows: [string, unknown][] = [[isZH ? '日期' : 'Date', answer.facts.date]]
+    if (typeof answer.facts.total_breach_minutes === 'number') {
+      rows.push([isZH ? '已核實時段的違規分鐘' : 'Breach minutes in checked windows', answer.facts.total_breach_minutes])
+    }
     if (nursing_coverage) {
       const { nursing_staff, gap_minutes, gaps } = nursing_coverage
       rows.push([isZH ? '全日護士及保健員人數' : 'Nurses and health workers across the day', nursing_staff])

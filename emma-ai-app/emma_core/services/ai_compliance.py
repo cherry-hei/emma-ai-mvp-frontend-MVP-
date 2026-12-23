@@ -251,6 +251,10 @@ def _pending_ratio(facts, chinese):
         else:
             text = (f"On {day}, {failed} of {checked} available checks failed. "
                     f"Checks awaiting matching resident counts: {missing}.")
+        if "total_breach_minutes" in facts:
+            measured = facts["total_breach_minutes"]
+            text += (f" 已核實時段的違規分鐘合計為 {measured} 分鐘。" if chinese
+                     else f" Checked windows total {measured} breach minutes.")
     coverage = facts.get("nursing_coverage")
     if coverage is None:
         return text
@@ -346,6 +350,12 @@ def classify(question: str, *, gateway: ai_gateway.Gateway | None = None) -> tup
     return ("needs_detail" if len(hits) > 1 else "unsupported"), []
 
 
+def _floor_numbers(text: str) -> set[str]:
+    # Chinese text can immediately follow the floor marker, e.g. 2/F人手.
+    pattern = r"(?<![a-z])floor\s*(\d+)|(?<!\d)(\d+)\s*(?:/?\s*f(?![a-z0-9])|樓)"
+    return {a or b for a, b in re.findall(pattern, text, re.I)}
+
+
 def ask(client, facility_id: str, question: str, *,
         on_date: Date | None = None, roster_version_id: str | None = None,
         unit_id: str | None = None,
@@ -373,24 +383,17 @@ def ask(client, facility_id: str, question: str, *,
             on_date = Date.fromisoformat(next(iter(dates)))
         except ValueError:
             return Answer(intent=intent, verdict="needs_detail", text="Please provide a valid date.", missing=["on_date"])
-    if client is not None and (unit_id or re.search(r"\bfloor\s*\d|\d\s*/?\s*[fF]\b|\d樓", question, re.I)):
+    floors = _floor_numbers(question)
+    if client is not None and (unit_id or floors):
         units = client.table("facility_units").select("id,code,name").eq("facility_id", facility_id).execute().data
         if unit_id and not any(row["id"] == unit_id for row in units):
             raise ValueError("facility unit not found")
-        if not unit_id:
-            compact = re.sub(r"\s+", "", question).lower()
-            matches = []
-            for row in units:
-                labels = {re.sub(r"\s+", "", str(row.get(key) or "")).lower()
-                          for key in ("code", "name") if row.get(key)}
-                number = re.fullmatch(r"(\d+)/?f", str(row.get("code") or "").lower())
-                if number:
-                    labels.update({f"floor{number[1]}", f"{number[1]}樓", f"{number[1]}/f"})
-                if any(label in compact for label in labels):
-                    matches.append(row)
-            if len(matches) != 1:
+        if floors:
+            matches = [row["id"] for row in units if any(
+                _floor_numbers(row.get(key) or "") == floors for key in ("code", "name"))]
+            if len(floors) != 1 or len(matches) != 1 or (unit_id and unit_id != matches[0]):
                 return Answer(intent=intent, verdict="needs_detail", text="Please select one floor or unit.", missing=["unit_id"])
-            unit_id = matches[0]["id"]
+            unit_id = matches[0]
     params = {"on_date": on_date, "roster_version_id": roster_version_id, "unit_id": unit_id}
     missing = [need for need in INTENTS[intent]["needs"] if not params.get(need)]
     if missing:

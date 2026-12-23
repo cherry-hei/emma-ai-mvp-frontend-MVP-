@@ -252,9 +252,19 @@ def test_unit_does_not_inherit_whole_home_pass_or_hide_known_failure(monkeypatch
         assert verdict == "not_compliant" and facts["pending_checks"] == 1
         assert "1 of 1" in qa._pending_ratio(facts, False)
         assert "缺少相應的住客人數" in qa._pending_ratio(facts, True)
+        if check == qa._breach_facts:
+            assert "360 breach minutes" in qa._pending_ratio(facts, False)
+            assert "360 分鐘" in qa._pending_ratio(facts, True)
         rules[1]["min_staff_any_rank"] = 0
         assert qa._check_day(*args, check)[0] == "no_data"
         rules[1]["min_staff_any_rank"] = 1
+
+
+def test_floor_numbers_are_exact_with_chinese_text_and_multiple_floors():
+    assert qa._floor_numbers("2/F人手比例合規嗎？") == {"2"}
+    assert qa._floor_numbers("Floor 12 staffing") == {"12"}
+    assert qa._floor_numbers("Floor 1 and 2樓") == {"1", "2"}
+    assert not qa._floor_numbers("2026-12-26 for the whole home")
 
 
 def test_chinese_question_cannot_silently_check_another_date():
