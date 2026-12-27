@@ -42,12 +42,23 @@ export default function MyShiftScreen() {
   const { t } = useLang()
   const [roster, setRoster] = useState<MyRoster | null>(null)
   const [days, setDays] = useState(7)
+  const [anchor, setAnchor] = useState<string | null>(null)
   const [error, setError] = useState('')
 
   useEffect(() => {
-    api.myRoster(days).then(setRoster)
-      .catch((e) => setError(e instanceof Error ? e.message : t('sa_roster_error')))
-  }, [days, t])
+    let live = true
+    api.myRoster(days, anchor ?? undefined)
+      .then((r) => { if (live) setRoster(r) })
+      .catch((e) => { if (live) setError(e instanceof Error ? e.message : t('sa_roster_error')) })
+    return () => { live = false }
+  }, [days, anchor, t])
+
+  const shiftWindow = (delta: number) => {
+    if (!roster) return
+    const d = new Date(`${roster.start}T00:00:00Z`)
+    d.setUTCDate(d.getUTCDate() + delta * days)
+    setAnchor(d.toISOString().slice(0, 10))
+  }
 
   if (error) {
     return <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">{error}</div>
@@ -71,7 +82,7 @@ export default function MyShiftScreen() {
 
       <div className="flex gap-2">
         {[7, 14, 28].map((n) => (
-          <button key={n} onClick={() => setDays(n)}
+          <button key={n} onClick={() => { setDays(n); setAnchor(null) }}
             className={`flex-1 rounded-xl px-3 py-2 text-xs font-semibold transition ${
               days === n ? 'bg-[#e87a8e] text-white' : 'border border-gray-200 bg-white text-gray-600'
             }`}>
@@ -79,6 +90,23 @@ export default function MyShiftScreen() {
           </button>
         ))}
       </div>
+
+      <div className="flex gap-2">
+        <button onClick={() => shiftWindow(-1)}
+          className="flex-1 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-semibold text-gray-600">
+          ← {t('sa_prev')}
+        </button>
+        <button onClick={() => shiftWindow(1)}
+          className="flex-1 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-semibold text-gray-600">
+          {t('sa_next')} →
+        </button>
+      </div>
+
+      {roster.days.every((d) => !d.shift_type) && (
+        <div className="rounded-2xl border border-gray-200 bg-white p-6 text-center text-sm text-gray-500">
+          {t('sa_no_shifts')}
+        </div>
+      )}
 
       <div className="space-y-3">
         {roster.days.map((day) => (

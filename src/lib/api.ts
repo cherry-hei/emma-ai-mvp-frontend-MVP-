@@ -676,7 +676,7 @@ export const api = {
 
   // ── Phase 3 · staff app (always the caller's own records) ───────────────────
   mySummary: () => apiFetch<MySummary>('/me/summary'),
-  myRoster: (days = 7) => apiFetch<MyRoster>(`/me/roster?days=${days}`),
+  myRoster: (days = 7, start?: string) => apiFetch<MyRoster>(`/me/roster?days=${days}${start ? `&start=${start}` : ''}`),
   myProfile: () => apiFetch<MyProfile>('/me/profile'),
   myTasks: (date?: string) => apiFetch<MyTask[]>(`/me/tasks${date ? `?date=${date}` : ''}`),
   setTaskStatus: (taskId: string, status: 'pending' | 'done') =>

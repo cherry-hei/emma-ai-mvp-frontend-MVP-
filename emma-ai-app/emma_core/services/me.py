@@ -87,8 +87,13 @@ def my_roster(client, facility_id: str, staff_id: str, *, days: int = 7,
         period = resolve_period(client, facility_id, None)
         if period:
             ps, pe = as_date(period["period_start"]), as_date(period["period_end"])
-            latest_start = pe - timedelta(days=days - 1)
-            start = min(max(start, ps), max(ps, latest_start))
+            # Only slide inside a period that covers today. resolve_period
+            # falls back to the newest period even after it has ended;
+            # sliding into that stale cycle showed staff last month's
+            # blank roster instead of the current window (issue #19).
+            if ps <= start <= pe:
+                latest_start = pe - timedelta(days=days - 1)
+                start = min(max(start, ps), max(ps, latest_start))
     end = start + timedelta(days=days - 1)
     cells = _my_shifts(client, facility_id, staff_id, start, end)
     by_date = {c["date"]: c for c in cells}
