@@ -131,6 +131,9 @@ const ZH: Record<string, string> = {
   sa_days_suffix:       '日',
   sa_today_short:       '今日',
   sa_roster_error:      '無法載入更表',
+  sa_no_shifts:         '呢段期間未有已編排嘅更次',
+  sa_prev:              '上一段',
+  sa_next:              '下一段',
 
   // clock in
   sa_clocked_out_at:    '已下班打卡',
@@ -293,6 +296,9 @@ const EN: Record<string, string> = {
   sa_days_suffix:       'days',
   sa_today_short:       'Today',
   sa_roster_error:      'Failed to load roster',
+  sa_no_shifts:         'No shifts scheduled in this period',
+  sa_prev:              'Previous',
+  sa_next:              'Next',
 
   // clock in
   sa_clocked_out_at:    'Clocked out',

@@ -173,6 +173,18 @@ def test_end_before_start_is_rejected(roster_window):
         roster_window(start=Date(2026, 9, 7), end=Date(2026, 9, 1))
 
 
+def test_stale_period_does_not_drag_window_into_the_past(roster_window, monkeypatch):
+    # resolve_period falls back to the newest period even after it ended;
+    # the window must stay anchored on today, not slide into that cycle.
+    today = Date.today()
+    monkeypatch.setattr(me_svc, "resolve_period", lambda *a, **k: {
+        "period_start": (today - timedelta(days=60)).isoformat(),
+        "period_end": (today - timedelta(days=30)).isoformat()})
+    out = roster_window(days=14)
+    assert out["start"] == today.isoformat()
+    assert len(out["days"]) == 14
+
+
 def test_days_still_works(roster_window):
     out = roster_window(days=7)
 
