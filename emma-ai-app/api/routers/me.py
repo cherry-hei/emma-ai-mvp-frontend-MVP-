@@ -25,6 +25,7 @@ from emma_core.services import me as svc
 from emma_core.services import notifications as notify
 from emma_core.services import replacement_offers as offers
 from emma_core.services import tasks as task_svc
+from emma_core.services._common import hk_today
 
 router = APIRouter(tags=["staff-app"])
 
@@ -89,7 +90,7 @@ def my_profile(ctx: AuthCtx = Depends(get_ctx)):
 def my_tasks(on: Date | None = Query(default=None, alias="date"),
              ctx: AuthCtx = Depends(get_ctx)):
     return task_svc.for_staff_date(ctx.client, ctx.facility_id, _staff_id(ctx),
-                                   on or Date.today())
+                                   on or hk_today())
 
 
 @router.patch("/me/tasks/{task_assignment_id}")
@@ -202,7 +203,7 @@ def my_leave(ctx: AuthCtx = Depends(get_ctx)):
 @router.get("/me/colleagues")
 def colleagues(on: Date | None = Query(default=None, alias="date"),
                ctx: AuthCtx = Depends(get_ctx)):
-    return svc.colleagues_on(ctx.client, ctx.facility_id, on or Date.today())
+    return svc.colleagues_on(ctx.client, ctx.facility_id, on or hk_today())
 
 
 @router.get("/me/notifications")

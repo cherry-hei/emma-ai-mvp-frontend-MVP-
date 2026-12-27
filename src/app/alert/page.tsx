@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '@/lib/api'
+import { hkToday } from '@/lib/hkDate'
 import type {
   AlertItem, ApiStaff, Incident, IncidentStats, ReplacementCandidate,
 } from '@/lib/apiTypes'
@@ -348,7 +349,7 @@ function NewIncidentModal({ onClose, onCreated, isZH }: {
   const [staff, setStaff] = useState<ApiStaff[]>([])
   const [staffId, setStaffId] = useState('')
   const [type, setType] = useState('SL')
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
+  const [date, setDate] = useState(hkToday())
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')

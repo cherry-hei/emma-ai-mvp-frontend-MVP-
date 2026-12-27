@@ -20,7 +20,7 @@ from datetime import date as Date, timedelta
 
 from ..models import RatioResult
 from ..shifttime import covers_window, day_spans, duty_spans, to_minutes
-from ._common import assignments_for_shifts, version_rows
+from ._common import assignments_for_shifts, version_rows, hk_today
 
 CERT_WARN_DAYS = 90
 AN_MONTHLY_LIMIT = 2          # facility policy: at most 2 AN shifts per staff per month
@@ -210,7 +210,7 @@ def _effective_rules(
     on_date,
 ) -> list[dict]:
     """Select active/effective versions with facility-over-global precedence."""
-    day = _as_date(on_date) or Date.today()
+    day = _as_date(on_date) or hk_today()
     facility_id = str(facility_id) if facility_id else _infer_facility_id(rules)
     grouped: dict[tuple, list[tuple[int, dict]]] = {}
 
@@ -258,7 +258,7 @@ def _load_rule_rows(client, facility_id: str) -> list[dict]:
 
 def _load_rules(client, facility_id: str, on_date=None) -> list[dict]:
     return _effective_rules(
-        _load_rule_rows(client, facility_id), facility_id, on_date or Date.today())
+        _load_rule_rows(client, facility_id), facility_id, on_date or hk_today())
 
 
 def _assignment_weight(rule: dict, assignment: dict, shift: dict) -> float | None:
@@ -604,7 +604,7 @@ def ratio_series(client, facility_id: str, start: Date, end: Date, *,
 def threshold_monitors(client, facility_id: str) -> list[dict]:
     from ._common import as_date, month_bounds, operative_version, resolve_period
 
-    today = Date.today()
+    today = hk_today()
     month_start, month_end = month_bounds(today)
     period = resolve_period(client, facility_id, None)
     version = operative_version(client, facility_id, period["id"]) if period else None

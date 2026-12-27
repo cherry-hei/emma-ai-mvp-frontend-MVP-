@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { api } from '@/lib/api'
+import { hkToday } from '@/lib/hkDate'
 import type { MyRoster } from '@/lib/apiTypes'
 import { useLang } from '@/components/layout/LanguageContext'
 
@@ -55,7 +56,7 @@ export default function MyShiftScreen() {
     return <div className="rounded-2xl bg-white p-6 text-center text-sm text-gray-400">{t('sa_loading')}</div>
   }
 
-  const today = new Date().toISOString().slice(0, 10)
+  const today = hkToday()
 
   return (
     <div className="space-y-4">

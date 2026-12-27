@@ -11,7 +11,7 @@ import csv
 import io
 from datetime import date as Date
 
-from ._common import as_date, assignments_for_shifts, iso, month_bounds, operative_version, resolve_period, shift_minutes, version_rows
+from ._common import as_date, assignments_for_shifts, iso, month_bounds, operative_version, resolve_period, shift_minutes, version_rows, hk_today
 from .compliance import minute_ratio_series, ratio_series, threshold_monitors
 
 NIGHT_CODES = {"N", "AN", "7P"}
@@ -701,6 +701,6 @@ def run_schedule(client, facility_id: str, schedule_id: str,
     # SQL: update report_schedules set last_run_at = :today
     #      where id = :schedule_id
     #      returning *
-    (client.table("report_schedules").update({"last_run_at": Date.today().isoformat()})
+    (client.table("report_schedules").update({"last_run_at": hk_today().isoformat()})
      .eq("id", schedule_id).execute())
     return report

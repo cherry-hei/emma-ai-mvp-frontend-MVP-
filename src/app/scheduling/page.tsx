@@ -9,6 +9,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '@/lib/api'
+import { hkToday } from '@/lib/hkDate'
 import type {
   ApiStaff, FacilityEvent, FacilityEventType, FloorRule, StaffQualification, TaskDefOut, Unit,
 } from '@/lib/apiTypes'
@@ -220,7 +221,7 @@ function EventsTab({ events, units, eventTypes, T, isZH, unitName, run }: {
   T: Labels; isZH: boolean
   unitName: (id?: string | null) => string; run: Run
 }) {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = hkToday()
   const [form, setForm] = useState({
     event_type: '', event_date: today, title: '', unit_id: '',
   })

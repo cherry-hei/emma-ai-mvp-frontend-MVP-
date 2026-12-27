@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import date as Date
 
-from ._common import as_date, iso, resolve_period, shift_minutes
+from ._common import as_date, iso, resolve_period, shift_minutes, hk_today
 from .organisations import org_id_for
 
 CERT_WARN_DAYS = 90
@@ -68,7 +68,7 @@ def _shift_history(client, facility_id: str, staff_id: str) -> list[dict]:
 
 
 def staff_analysis(client, facility_id: str, staff_id: str) -> dict:
-    today = Date.today()
+    today = hk_today()
     # SQL: select s.*, jsonb_build_object('name', u.name) as unit
     #      from staff s
     #      left join facility_units u on u.id = s.primary_unit_id

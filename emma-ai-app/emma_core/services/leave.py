@@ -18,7 +18,7 @@ from . import notifications as notify
 from . import roster_locks
 from . import validation
 from ..permissions import Feature
-from ._common import iso, month_bounds, now_iso, staff_brief, staff_by_id
+from ._common import iso, month_bounds, now_iso, staff_brief, staff_by_id, hk_today
 
 # leave_type -> category, so callers can post either and stay consistent.
 TYPE_CATEGORY = {
@@ -379,7 +379,7 @@ def create_request(client, facility_id: str, *, staff_id: str, leave_type: str,
         client,
         facility_id,
         request,
-        submitted_on=Date.today(),
+        submitted_on=hk_today(),
     )
     # SQL: insert into leave_requests
     #        (facility_id, staff_id, category, leave_type, date_start, date_end,
@@ -458,7 +458,7 @@ def decide(client, facility_id: str, request_id: str, *, decision: str,
                 },
             }
         submitted_on = Date.fromisoformat(
-            iso(current.get("created_at") or Date.today()))
+            iso(current.get("created_at") or hk_today()))
         priority, priority_reason, policy_result = _evaluate_request_policy(
             client,
             facility_id,

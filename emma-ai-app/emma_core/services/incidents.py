@@ -18,6 +18,7 @@ from ._common import (
     LEAVE_CODES, as_date, iso, month_bounds, now_iso, operative_version,
     assignments_for_shifts,
     resolve_period, shift_minutes, staff_brief, staff_by_id, to_min,
+    hk_today,
 )
 from .compliance import compute_ratios
 from .organisations import org_id_for
@@ -462,7 +463,7 @@ def open_incident(client, facility_id: str, *, staff_id: str, incident_type: str
                   shift_id: str | None = None, leave_request_id: str | None = None) -> dict:
     """Log an incident and immediately snapshot the ranked cover candidates."""
     _require_active_staff(client, facility_id, staff_id)
-    on_date = on_date or Date.today()
+    on_date = on_date or hk_today()
     if not shift_id:
         shift = _find_shift_for(client, facility_id, staff_id, on_date)
         shift_id = shift["id"] if shift else None
@@ -1289,7 +1290,7 @@ def list_future_debt(client, facility_id: str, *, staff_id: str | None = None,
 def active_alerts(client, facility_id: str) -> list[dict]:
     """The Alert centre's live list. Every entry is derived from real rows:
     open incidents, expiring certificates, hour overruns and today's ratio gaps."""
-    today = Date.today()
+    today = hk_today()
     alerts: list[dict] = []
     staff = staff_by_id(client, facility_id)
 

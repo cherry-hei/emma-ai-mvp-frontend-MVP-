@@ -13,6 +13,7 @@ from . import tasks as task_svc
 from ._common import (
     as_date, iso, operative_shifts, operative_version, resolve_period, shift_minutes, staff_by_id,
     assignments_for_shifts,
+    hk_today,
 )
 from .compliance import compute_ratios
 
@@ -77,12 +78,12 @@ def my_roster(client, facility_id: str, staff_id: str, *, days: int = 7,
     pick the window yourself; nothing slides then.
     """
     if end is not None:
-        start = start or Date.today()
+        start = start or hk_today()
         if end < start:
             raise ValueError("end must not be before start")
         days = min((end - start).days + 1, MAX_ROSTER_DAYS)
     if start is None:
-        start = Date.today()
+        start = hk_today()
         period = resolve_period(client, facility_id, None)
         if period:
             ps, pe = as_date(period["period_start"]), as_date(period["period_end"])
@@ -149,7 +150,7 @@ def hours_progress(client, facility_id: str, staff_id: str) -> dict:
 
 def summary(client, facility_id: str, staff_id: str) -> dict:
     """Everything the staff-app home screen renders, in one round trip."""
-    today = Date.today()
+    today = hk_today()
     st = _staff_row(client, facility_id, staff_id)
     cells = _my_shifts(client, facility_id, staff_id, today, today)
     today_cell = cells[0] if cells else None
@@ -206,7 +207,7 @@ def profile(client, facility_id: str, staff_id: str) -> dict:
     certs = (client.table("staff_certificates").select("cert_type,expiry_date")
              .eq("facility_id", facility_id).eq("staff_id", staff_id)
              .order("expiry_date").execute().data)
-    today = Date.today()
+    today = hk_today()
     return {
         "id": st["id"], "name": st.get("name"), "name_en": st.get("name_en"),
         "rank": st.get("rank"), "employment_type": st.get("employment_type"),

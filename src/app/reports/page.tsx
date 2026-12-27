@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { api, downloadReportFile, downloadNaacWorkbook } from '@/lib/api'
+import { hkToday } from '@/lib/hkDate'
 import type { GeneratedReport, PeriodOut, ReportRow, VersionOut } from '@/lib/apiTypes'
 import { useLang } from '@/components/layout/LanguageContext'
 import { useAuth } from '@/components/layout/AuthContext'
@@ -13,7 +14,7 @@ const PINK = '#E8187A'
 
 function pickCurrentPeriod(periods: PeriodOut[]): string {
   if (!periods.length) return ''
-  const now = new Date().toISOString().slice(0, 10)
+  const now = hkToday()
   const current = periods.find((period) => period.period_start <= now && now <= period.period_end)
   if (current) return current.id
   return periods.find((period) => period.period_start <= now)?.id || periods[0].id
