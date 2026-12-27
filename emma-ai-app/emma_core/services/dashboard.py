@@ -9,12 +9,12 @@ from __future__ import annotations
 from datetime import date as Date
 
 from . import incidents as incident_svc
-from ._common import as_date, assignments_for_shifts, iso, operative_version, resolve_period
+from ._common import as_date, assignments_for_shifts, iso, operative_version, resolve_period, hk_today
 from .compliance import ratio_series
 
 
 def summary(client, facility_id: str) -> dict:
-    today = Date.today()
+    today = hk_today()
     # SQL: select id, code, name, capacity from facilities where id = :facility_id
     facility = (client.table("facilities").select("id,code,name,capacity")
                 .eq("id", facility_id).execute().data)

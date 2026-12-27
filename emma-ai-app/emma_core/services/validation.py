@@ -21,7 +21,7 @@ from .. import naac_rules
 from ..constants import can_cover_rank
 from ..shifttime import duty_segments, envelope, paid_minutes, to_minutes
 from . import compliance, roster_locks, scheduling
-from ._common import assignments_for_shifts, check_revision, version_rows
+from ._common import assignments_for_shifts, check_revision, version_rows, hk_today
 from .organisations import org_id_for
 
 
@@ -1625,7 +1625,7 @@ def leave_request_policy_issues(
                 ),
             )
         )
-        submitted = submitted_on or Date.today()
+        submitted = submitted_on or hk_today()
         if submitted > cutoff:
             issues.append({
                 "code": "request_cutoff",
@@ -1681,7 +1681,7 @@ def leave_request_policy_issues(
         ballot_approved = bool(
             (request.get("policy_result_json") or {}).get("ballot_approved")
         )
-        submitted = submitted_on or Date.today()
+        submitted = submitted_on or hk_today()
         late_dates = sorted(
             day for day in peak_dates
             if submitted > Date(day.year - 1, 9, 30)

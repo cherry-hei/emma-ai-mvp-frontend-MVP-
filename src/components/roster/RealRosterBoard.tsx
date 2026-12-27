@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, optimizeAndPoll } from '@/lib/api'
+import { hkToday, hkDatePlusDays } from '@/lib/hkDate'
 import type {
   OptionScoreOut, PeriodOut, RosterCell, RosterGrid, RosterOption,
   ShiftDef, TaskDefOut, ValidationOut, VersionOut,
@@ -1176,7 +1177,7 @@ export function RealRosterBoard() {
       {createEventOpen && (
         <CreateEventModal
           isZH={isZH}
-          defaultDate={columns[0] ?? new Date().toISOString().slice(0, 10)}
+          defaultDate={columns[0] ?? hkToday()}
           staffList={grid?.rows.map((r) => r.staff) ?? []}
           onClose={() => setCreateEventOpen(false)}
           onCreated={handleEventCreated}
@@ -1189,8 +1190,8 @@ export function RealRosterBoard() {
 function NewPeriodModal({ isZH, onClose, onCreated }: {
   isZH: boolean; onClose: () => void; onCreated: (periodId: string) => void
 }) {
-  const today = new Date().toISOString().slice(0, 10)
-  const plus = (n: number) => { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10) }
+  const today = hkToday()
+  const plus = (n: number) => hkDatePlusDays(n)
   const [start, setStart] = useState(today)
   const [end, setEnd] = useState(plus(27))
   const [cycle, setCycle] = useState('28day')

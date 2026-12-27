@@ -21,7 +21,7 @@ from ..constants import can_cover_rank
 from ..db import get_service_client
 from ..errors import TaskEligibilityError
 from ..shifttime import day_spans, duty_spans, hong_kong_clock, to_minutes
-from ._common import assignments_for_shifts, version_rows
+from ._common import assignments_for_shifts, version_rows, hk_today
 from .organisations import org_id_for
 
 PHASE4_RULE_CODES = ("task_eligibility", "event_staffing", "floor_coverage")
@@ -605,7 +605,7 @@ def _active_qualification_map(
     rows = (client.table("staff_qualifications").select("*")
             .eq("facility_id", facility_id).in_("staff_id", ids)
             .eq("is_active", True).execute().data)
-    return _qualification_map_for_date(rows, on_date or Date.today())
+    return _qualification_map_for_date(rows, on_date or hk_today())
 
 
 def _qualification_map_for_date(

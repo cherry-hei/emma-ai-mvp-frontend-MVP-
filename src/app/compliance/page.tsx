@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '@/lib/api'
+import { hkToday } from '@/lib/hkDate'
 import type { ApiStaff, PeriodOut, RatioResult, Unit, ViolationOut } from '@/lib/apiTypes'
 import { useLang } from '@/components/layout/LanguageContext'
 
@@ -92,7 +93,7 @@ export default function CompliancePage() {
   useEffect(() => {
     api.rosterPeriods().then((ps) => {
       setPeriods(ps)
-      const today = new Date().toISOString().slice(0, 10)
+      const today = hkToday()
       const cur = ps.find((p) => p.period_start <= today && p.period_end >= today) ?? ps[0]
       if (cur) { setPeriodId(cur.id); setDate((d) => d || cur.period_start) }
     }).catch((e) => setError(e instanceof Error ? e.message : 'Failed to load periods'))

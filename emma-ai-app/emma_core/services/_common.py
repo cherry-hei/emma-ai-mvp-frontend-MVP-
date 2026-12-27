@@ -8,12 +8,26 @@ from __future__ import annotations
 
 import calendar
 from datetime import date as Date, datetime, timezone
+from zoneinfo import ZoneInfo
 
 from ..errors import RosterReadConflict
 from ..shifttime import day_spans, paid_minutes, to_minutes
 
 LEAVE_CODES = {"AL", "SL", "DSL"}        # non-working codes that mean "away"
 OFF_CODES = {"OFF", "DO", "SLEEP"}       # non-working codes that mean "free"
+
+
+HK_TZ = ZoneInfo("Asia/Hong_Kong")
+
+
+def hk_today() -> Date:
+    """Today's calendar date in Hong Kong.
+
+    ``hk_today()`` follows the server timezone (UTC in deployment), so
+    between 00:00 and 08:00 Hong Kong time it still reports yesterday.
+    All user-facing "today" values must go through here.
+    """
+    return datetime.now(HK_TZ).date()
 
 
 def now_iso() -> str:
@@ -54,7 +68,7 @@ def overlaps(a_start: int | None, a_end: int | None, b_start: int, b_end: int) -
 
 
 def month_bounds(on: Date | None = None) -> tuple[str, str]:
-    on = on or Date.today()
+    on = on or hk_today()
     last = calendar.monthrange(on.year, on.month)[1]
     return f"{on.year:04d}-{on.month:02d}-01", f"{on.year:04d}-{on.month:02d}-{last:02d}"
 
@@ -87,7 +101,7 @@ def current_period(client, facility_id: str) -> dict | None:
         v["period_id"] for v in versions
         if v.get("status") == "published" or v.get("version_type") == "manual"
     }
-    today = Date.today().isoformat()
+    today = hk_today().isoformat()
     covers_today = [
         p for p in rows                              # newest first
         if iso(p["period_start"]) <= today <= iso(p["period_end"])

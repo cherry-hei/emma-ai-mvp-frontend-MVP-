@@ -34,7 +34,7 @@ from typing import NamedTuple
 
 from ..permissions import Feature
 from . import notifications
-from ._common import iso
+from ._common import iso, hk_today
 
 # Days before expiry at which a warning is sent. Ascending, and read that way:
 # a certificate falls into the *tightest* band it has reached, so 60 days out is
@@ -132,7 +132,7 @@ def stage_for(days_left: int | None,
 # ── vault CRUD ───────────────────────────────────────────────────────────────
 def list_for_staff(client, facility_id: str, staff_id: str, *,
                    today: Date | None = None) -> list[dict]:
-    today = today or Date.today()
+    today = today or hk_today()
     # SQL: select * from staff_certificates
     #      where facility_id = :facility_id and staff_id = :staff_id
     #      order by expiry_date nulls last
@@ -232,7 +232,7 @@ def _filed(client, facility_id: str, row: dict, *, renewal: bool,
     notification row would not write is the worse of the two outcomes, and the
     certificate is still in the vault for the expiry sweep to find.
     """
-    decorated = _decorate(row, Date.today())
+    decorated = _decorate(row, hk_today())
     if not notify:
         return decorated
     try:
@@ -264,7 +264,7 @@ def expiring(client, facility_id: str, *, within_days: int = 90,
              include_expired: bool = True, today: Date | None = None,
              policy: ReminderPolicy | None = None) -> list[dict]:
     """Certificates due or overdue, soonest first. Drives the manager dashboard."""
-    today = today or Date.today()
+    today = today or hk_today()
     policy = policy or reminder_policy(client, facility_id)
     horizon = today + timedelta(days=within_days)
     query = (client.table("staff_certificates").select("*")
@@ -309,7 +309,7 @@ def notify_expiring(client, facility_id: str, *, today: Date | None = None,
     Returns one entry per certificate notified, so a scheduled run can be logged
     and a dry run can be inspected before the first real send.
     """
-    today = today or Date.today()
+    today = today or hk_today()
     # The horizon is the facility's own longest lead time, not the built-in 90.
     # A home that asks to be warned six months out gets nothing from a sweep that
     # only looks 90 days ahead, and the misconfiguration is invisible.

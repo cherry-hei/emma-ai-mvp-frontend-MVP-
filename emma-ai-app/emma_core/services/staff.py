@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date as Date
 
 from ..shifttime import paid_minutes
-from ._common import assignments_for_shifts, version_rows
+from ._common import assignments_for_shifts, version_rows, hk_today
 
 LEAVE_CODES = {"AL", "SL", "DSL"}   # non-working leave shift codes
 
@@ -48,7 +48,7 @@ def _roster_stats(client, facility_id: str) -> dict:
         return stats
     ps, pe = _iso(period["period_start"]), _iso(period["period_end"])
     stats["period_days"] = (Date.fromisoformat(pe) - Date.fromisoformat(ps)).days + 1
-    today = Date.today().isoformat()
+    today = hk_today().isoformat()
     ref = today if ps <= today <= pe else ps
 
     ver = _manual_version(client, facility_id, period["id"])
@@ -86,7 +86,7 @@ def _contracts_by_staff(client, facility_id: str) -> dict[str, dict]:
     rows = (client.table("staff_contracts").select("*")
             .eq("facility_id", facility_id)
             .order("effective_from", desc=True).execute().data)
-    today = Date.today().isoformat()
+    today = hk_today().isoformat()
     out: dict[str, dict] = {}
     for c in rows:                                  # newest effective_from first
         ef, et = c.get("effective_from"), c.get("effective_to")

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import date as Date, datetime
 
-from ._common import month_bounds, now_iso
+from ._common import month_bounds, now_iso, hk_today
 
 CLOCK_IN = "clock_in"
 CLOCK_OUT = "clock_out"
@@ -44,7 +44,7 @@ def clock(client, facility_id: str, staff_id: str, *, event_type: str,
           shift_id: str | None = None, note: str | None = None) -> dict:
     if event_type not in (CLOCK_IN, CLOCK_OUT):
         raise ValueError("event_type must be clock_in or clock_out")
-    today = Date.today().isoformat()
+    today = hk_today().isoformat()
     todays = _events(client, facility_id, staff_id, today, today)
     last = todays[-1]["event_type"] if todays else None
     if last == event_type:
@@ -64,7 +64,7 @@ def clock(client, facility_id: str, staff_id: str, *, event_type: str,
 
 
 def today_status(client, facility_id: str, staff_id: str) -> dict:
-    today = Date.today().isoformat()
+    today = hk_today().isoformat()
     events = _events(client, facility_id, staff_id, today, today)
     ins = [e for e in events if e["event_type"] == CLOCK_IN]
     outs = [e for e in events if e["event_type"] == CLOCK_OUT]

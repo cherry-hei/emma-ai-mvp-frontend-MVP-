@@ -18,9 +18,10 @@ from datetime import date as Date, timedelta
 import pytest
 
 from emma_core.services import certificates as svc
+from emma_core.services._common import hk_today
 
 # The service reads the real clock, so pinning a date here just rots.
-TODAY = Date.today()
+TODAY = hk_today()
 
 
 # ── a stand-in for the PostgREST client ──────────────────────────────────────
