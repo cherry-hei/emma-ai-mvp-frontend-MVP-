@@ -372,7 +372,7 @@ class FacilityProfile:
 
 HOME_A = FacilityProfile(
     code="A",
-    name="Care Home A (救世軍式)",
+    name="救世軍",
     cycle_type="28day",
     scheduling_cycle_days=28,
     sheets=(

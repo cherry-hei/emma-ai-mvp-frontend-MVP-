@@ -6,6 +6,7 @@ import { hkDatePlusDays } from '@/lib/hkDate'
 import type { LeaveRequest, MyProfile } from '@/lib/apiTypes'
 import { useLang } from '@/components/layout/LanguageContext'
 import { useAuth, roleLabel } from '@/components/layout/AuthContext'
+import { ChangePasswordForm } from '@/components/account/ChangePasswordForm'
 
 function certTone(daysLeft: number | null | undefined) {
   if (daysLeft === null || daysLeft === undefined) return 'border-gray-200 bg-gray-50 text-gray-500'
@@ -56,6 +57,13 @@ function SettingsCard() {
             {user?.role ? ` · ${roleLabel(user.role, isZH)}` : ''}
           </p>
         )}
+      </div>
+
+      <div className="mt-3 rounded-xl bg-gray-50 px-3 py-3">
+        <p className="mb-3 text-sm font-medium text-gray-800">
+          {isZH ? '更改密碼' : 'Change password'}
+        </p>
+        <ChangePasswordForm />
       </div>
 
       <button

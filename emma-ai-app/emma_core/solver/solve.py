@@ -5,17 +5,72 @@ from dataclasses import asdict
 
 from ..constants import PlanMode, SolveStatus
 from . import scoring
+from .diagnostics import build_diagnostics
 from .inputs import SolverInputs, SolverLimits
 from .model import apply_objective, build_model
 from .objective import PLAN_LABELS, PLAN_WEIGHTS
 from .results import SolverResult
 
 
-def _infeasible(plan_mode, label, weights, reasons) -> SolverResult:
+def _infeasible(plan_mode, label, weights, reasons, diagnostics=None) -> SolverResult:
+    reasons = tuple(dict.fromkeys(reasons))
     return SolverResult(
         plan_mode=plan_mode, label=label, status=SolveStatus.INFEASIBLE,
         constraint_score=0, hard_violation_count=0, soft_penalty_total=0,
-        infeasible_reasons=tuple(reasons), weights=asdict(weights),
+        infeasible_reasons=reasons, weights=asdict(weights),
+        diagnostics=diagnostics,
+    )
+
+
+def _result_from(sm, solver, *, plan_mode, label, weights, status,
+                 diagnostics, is_partial, extra_reasons=()) -> SolverResult:
+    s, hard, soft = scoring.score(sm, solver, weights)
+    violations = scoring.collect_violations(sm, solver)
+    reasons = tuple(dict.fromkeys(
+        [*extra_reasons, *(v.message for v in violations)]))
+    return SolverResult(
+        plan_mode=plan_mode, label=label, status=status,
+        constraint_score=s, hard_violation_count=hard, soft_penalty_total=soft,
+        assignments=tuple(scoring.extract_assignments(sm, solver)),
+        violations=tuple(violations),
+        infeasible_reasons=reasons,
+        kpi=scoring.build_kpi(sm, solver, sm.inputs),
+        weights=asdict(weights),
+        diagnostics=diagnostics,
+        is_partial=is_partial,
+    )
+
+
+def _elastic_fallback(inputs, plan_mode, label, weights, limits, diagnostics,
+                      cause: str) -> SolverResult:
+    """Re-solve with locks / work-pattern minimums / duty-spread cap relaxed
+    to penalised slack, so the manager gets a partial roster plus a deficit
+    report instead of a 0-score empty infeasible option."""
+    from ortools.sat.python import cp_model
+
+    sm = build_model(inputs, elastic=True)
+    apply_objective(sm, weights)
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = max(1.0, limits.max_seconds)
+    solver.parameters.num_search_workers = limits.workers
+    solver.parameters.random_seed = limits.seed
+    status = solver.Solve(sm.model)
+    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return _infeasible(
+            plan_mode, label, weights,
+            [cause, "Elastic fallback also found no partial roster within "
+                    "the time limit.", *diagnostics.messages()],
+            diagnostics=diagnostics,
+        )
+    return _result_from(
+        sm, solver, plan_mode=plan_mode, label=label, weights=weights,
+        status=SolveStatus.FEASIBLE, diagnostics=diagnostics, is_partial=True,
+        extra_reasons=(
+            cause,
+            "Partial roster: hard rules listed below were relaxed; "
+            "this option is not publishable until the deficit is fixed.",
+            *diagnostics.messages(),
+        ),
     )
 
 
@@ -72,8 +127,12 @@ def solve_plan(inputs: SolverInputs, plan_mode: PlanMode,
     label = PLAN_LABELS[plan_mode]
 
     sm = build_model(inputs)
-    if sm.lock_errors:                       # contradictory locks => report, don't solve
-        return _infeasible(plan_mode, label, weights, sm.lock_errors)
+    diagnostics = build_diagnostics(inputs, sm.lock_errors)
+    if sm.lock_errors:                       # contradictory locks => partial roster + report
+        return _elastic_fallback(
+            inputs, plan_mode, label, weights, limits, diagnostics,
+            "Locked assignments conflict: " + "; ".join(sm.lock_errors),
+        )
 
     apply_objective(sm, weights)
     seed = _seed_naac(sm, limits, previous) if inputs.naac else None
@@ -97,20 +156,24 @@ def solve_plan(inputs: SolverInputs, plan_mode: PlanMode,
     elif status == cp_model.FEASIBLE:
         solve_status = SolveStatus.FEASIBLE
     else:
-        return _infeasible(plan_mode, label, weights, [
-            "Solver found no feasible assignment within the time limit "
-            "(check locked assignments and staff max-hours)."])
+        cause = (
+            "Solver proved no feasible assignment exists under the hard rules."
+            if status == cp_model.INFEASIBLE else
+            "Solver found no feasible assignment within the time limit."
+        )
+        return _elastic_fallback(
+            inputs, plan_mode, label, weights, limits, diagnostics, cause)
 
-    s, hard, soft = scoring.score(sm, solver, weights)
-    violations = scoring.collect_violations(sm, solver)
-    return SolverResult(
-        plan_mode=plan_mode, label=label, status=solve_status,
-        constraint_score=s, hard_violation_count=hard, soft_penalty_total=soft,
-        assignments=tuple(scoring.extract_assignments(sm, solver)),
-        violations=tuple(violations),
-        infeasible_reasons=tuple(v.message for v in violations),
-        kpi=scoring.build_kpi(sm, solver, inputs),
-        weights=asdict(weights),
+    return _result_from(
+        sm, solver, plan_mode=plan_mode, label=label, weights=weights,
+        status=solve_status, diagnostics=diagnostics, is_partial=False,
+        # A feasible-but-short roster (coverage gap slack) still needs the
+        # deficit numbers in front of the manager, not only in diagnostics.
+        extra_reasons=diagnostics.messages() if (
+            diagnostics.deficit_minutes or diagnostics.staff_count == 0
+            or diagnostics.demand_slots == 0
+            or diagnostics.slots_without_eligible_staff
+        ) else (),
     )
 
 

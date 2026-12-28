@@ -184,6 +184,11 @@ class RosterOption(BaseModel):
     soft_penalty_total: int
     kpi: KpiSummary = Field(default_factory=KpiSummary)
     infeasible_reasons: list[str] = Field(default_factory=list)
+    # Deficit diagnostics (staff/demand/capacity/locked conflicts) and whether
+    # this is an elastic partial roster. Diagnostics are not persisted to a
+    # dedicated column; the same messages ride in infeasible_reasons_json.
+    diagnostics: dict | None = None
+    is_partial: bool = False
 
 
 class OptimizeResponse(BaseModel):
@@ -272,6 +277,52 @@ class CellWriteRequest(BaseModel):
     date: Date
     shift_type: str
     tasks: list[str] = Field(default_factory=list)
+
+
+class BulkAssignRequest(BaseModel):
+    """Bulk rostering: one shift type for many staff across a date range.
+
+    ``weekdays`` uses Monday=0 .. Sunday=6; empty/None means every day in the
+    range. Existing cells are skipped unless ``overwrite`` is set, so a bulk
+    assign never silently clobbers a hand-edited cell.
+    """
+
+    roster_version_id: str
+    staff_ids: list[str] = Field(min_length=1, max_length=100)
+    date_start: Date
+    date_end: Date
+    shift_type: str
+    weekdays: list[int] | None = None
+    overwrite: bool = False
+
+    @model_validator(mode="after")
+    def _validate_range(self):
+        if self.date_end < self.date_start:
+            raise ValueError("date_end must not be before date_start")
+        days = (self.date_end - self.date_start).days + 1
+        if days > 62:
+            raise ValueError("date range must not exceed 62 days")
+        if len(set(self.staff_ids)) != len(self.staff_ids):
+            raise ValueError("staff_ids must not contain duplicates")
+        if self.weekdays is not None:
+            if not self.weekdays or any(d < 0 or d > 6 for d in self.weekdays):
+                raise ValueError("weekdays must be a non-empty list of 0 (Mon) to 6 (Sun)")
+        if days * len(self.staff_ids) > 1000:
+            raise ValueError("bulk assign is limited to 1000 cells per request")
+        return self
+
+
+class BulkAssignSkipped(BaseModel):
+    staff_id: str
+    date: Date
+    reason: str
+
+
+class BulkAssignResponse(BaseModel):
+    created: int
+    updated: int
+    skipped: list[BulkAssignSkipped] = Field(default_factory=list)
+    assignment_ids: list[str] = Field(default_factory=list)
 
 
 class ResidentCountRequest(BaseModel):

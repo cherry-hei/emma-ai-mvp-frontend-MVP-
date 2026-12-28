@@ -24,9 +24,10 @@ export function TopNav({ onMenuToggle }: { onMenuToggle?: () => void } = {}) {
   const { user, signOut } = useAuth()
   const isZH = lang === 'zh'
 
-  // 'A' / 'B' from "Care Home A (…)", else first letter of the email.
+  // Facility initial (救世軍 -> 救; "Care Home B" -> B), else email initial.
   const avatarLetter =
     user?.facilityName?.match(/Home\s*([A-Za-z0-9])/)?.[1]?.toUpperCase()
+    ?? user?.facilityName?.trim().charAt(0)
     ?? user?.email?.charAt(0).toUpperCase()
     ?? 'U'
 

@@ -10,8 +10,9 @@ from emma_core.constants import PUBLISH_THRESHOLD
 from emma_core.permissions import Feature, SystemRole
 from emma_core.db import get_service_client
 from emma_core.models import (
-    CellWriteRequest, PeriodCreateRequest, PeriodOut, RosterGrid, ShiftDef,
-    TaskDefOut, VersionOut,
+    BulkAssignRequest, BulkAssignResponse, CellWriteRequest,
+    PeriodCreateRequest, PeriodOut, RosterGrid, ShiftDef, TaskDefOut,
+    VersionOut,
 )
 from emma_core.services import audit
 from emma_core.services import optimize as opt
@@ -146,6 +147,34 @@ def _upsert_cell(body: CellWriteRequest, ctx: AuthCtx, *, action: str):
 @router.post("/shifts", status_code=201)
 def create_shift(body: CellWriteRequest, ctx: AuthCtx = Depends(get_ctx)):
     return _upsert_cell(body, ctx, action="create")
+
+
+@router.post("/shifts/bulk-assign", response_model=BulkAssignResponse)
+def bulk_assign(body: BulkAssignRequest, ctx: AuthCtx = Depends(get_ctx)):
+    """Bulk rostering: one shift type x many staff x a date range.
+
+    Existing cells are skipped (and reported) unless overwrite is set.
+    """
+    _require_write_role(ctx)
+    defs = {d.shift_type: d for d in svc.get_shift_defs(ctx.client, ctx.facility_id)}
+    sd = defs.get(body.shift_type)
+    if not sd:
+        raise api_error(422, "unknown_shift_type",
+                        f"'{body.shift_type}' is not a shift type for this facility.")
+    if not sd.available_for_assignment:
+        raise api_error(422, "inactive_shift_type",
+                        f"'{body.shift_type}' is no longer available for new assignments.")
+    result = svc.bulk_assign(
+        ctx.client, facility_id=ctx.facility_id,
+        roster_version_id=body.roster_version_id, staff_ids=body.staff_ids,
+        date_start=body.date_start, date_end=body.date_end,
+        shift_type=body.shift_type, shift_def=sd, weekdays=body.weekdays,
+        overwrite=body.overwrite, changed_by=ctx.profile_id,
+    )
+    for assignment_id in result["assignment_ids"]:
+        scheduling_svc.sync_task_rows_for_assignment(
+            ctx.client, ctx.facility_id, assignment_id)
+    return result
 
 
 @router.patch("/shifts")
