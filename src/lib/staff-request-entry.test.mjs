@@ -16,6 +16,8 @@ test('staff profile has a new-request form that submits via createLeaveRequest',
   // AL always available; DO gated on the published duty window.
   assert.ok(text.includes('<option value="AL">'))
   assert.ok(text.includes('disabled={!doOpen}'))
+  // SL submits through the same endpoint; backend opens the Alert incident.
+  assert.ok(text.includes('<option value="SL">'))
   assert.ok(text.includes("'/request-windows/duty'"))
   // List refreshes after a successful submit so the pending row shows.
   assert.ok(text.includes('onSubmitted'))

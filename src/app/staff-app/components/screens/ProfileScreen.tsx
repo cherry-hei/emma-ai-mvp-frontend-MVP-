@@ -83,7 +83,7 @@ interface DutyWindow {
 function NewRequestForm({ onSubmitted }: { onSubmitted: () => void }) {
   const { t } = useLang()
   const [open, setOpen] = useState(false)
-  const [type, setType] = useState<'AL' | 'DO'>('AL')
+  const [type, setType] = useState<'AL' | 'DO' | 'SL'>('AL')
   const [from, setFrom] = useState(() => hkDatePlusDays(7))
   const [to, setTo] = useState(() => hkDatePlusDays(7))
   const [reason, setReason] = useState('')
@@ -154,11 +154,12 @@ function NewRequestForm({ onSubmitted }: { onSubmitted: () => void }) {
         {t('sa_req_type')}
         <select
           value={type}
-          onChange={(e) => setType(e.target.value as 'AL' | 'DO')}
+          onChange={(e) => setType(e.target.value as 'AL' | 'DO' | 'SL')}
           className={inputCls}
         >
           <option value="AL">{t('sa_req_al')}</option>
           <option value="DO" disabled={!doOpen}>{t('sa_req_do')}</option>
+          <option value="SL">{t('sa_req_sl')}</option>
         </select>
       </label>
       <p className="text-xs text-gray-400">

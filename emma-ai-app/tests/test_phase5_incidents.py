@@ -423,3 +423,58 @@ def test_open_incident_rejects_cross_facility_staff_before_insert(client):
         )
 
     assert client.rows["sl_incidents"] == before
+
+
+def _quiet_incident_side_effects(monkeypatch):
+    monkeypatch.setattr(incidents, "refresh_candidates", lambda *a, **k: None)
+    monkeypatch.setattr(incidents.notify, "push", lambda *a, **k: None)
+
+
+def test_manager_logged_sick_incident_creates_pending_approval_request(
+        client, monkeypatch):
+    """Alert-only logging used to leave Approval's sick tab empty (issue #19)."""
+    _quiet_incident_side_effects(monkeypatch)
+    row = incidents.open_incident(
+        client, "facility-1", staff_id="absent-1", incident_type="SL",
+        on_date=date(2026, 7, 11), reason="Fever",
+    )
+    requests = client.rows["leave_requests"]
+    assert len(requests) == 1
+    assert requests[0]["category"] == "sick"
+    assert requests[0]["leave_type"] == "SL"
+    assert requests[0]["status"] == "pending"
+    assert requests[0]["date_start"] == "2026-07-11"
+    assert row["leave_request_id"] == requests[0]["id"]
+
+
+def test_incident_links_existing_staff_sick_request_without_duplicate(
+        client, monkeypatch):
+    _quiet_incident_side_effects(monkeypatch)
+    client.rows["leave_requests"].append({
+        "id": "leave-1", "facility_id": "facility-1", "staff_id": "absent-1",
+        "category": "sick", "leave_type": "SL", "status": "pending",
+        "date_start": "2026-07-11", "date_end": "2026-07-12",
+    })
+    row = incidents.open_incident(
+        client, "facility-1", staff_id="absent-1", incident_type="SL",
+        on_date=date(2026, 7, 11), reason="Fever",
+    )
+    assert row["leave_request_id"] == "leave-1"
+    assert len(client.rows["leave_requests"]) == 1
+
+
+def test_relogging_same_absence_returns_existing_open_incident(
+        client, monkeypatch):
+    _quiet_incident_side_effects(monkeypatch)
+    first = incidents.open_incident(
+        client, "facility-1", staff_id="absent-1", incident_type="SL",
+        on_date=date(2026, 7, 11), reason="Fever",
+    )
+    second = incidents.open_incident(
+        client, "facility-1", staff_id="absent-1", incident_type="SL",
+        on_date=date(2026, 7, 11), reason="Fever again",
+    )
+    assert second["id"] == first["id"]
+    assert len(client.rows["leave_requests"]) == 1
+    assert len([r for r in client.rows["sl_incidents"]
+                if r.get("leave_request_id")]) == 1

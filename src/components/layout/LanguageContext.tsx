@@ -174,6 +174,7 @@ const ZH: Record<string, string> = {
   sa_req_type:          '申請類別',
   sa_req_al:            '年假 (AL)',
   sa_req_do:            '休息日 (DO)',
+  sa_req_sl:            '病假 (SL)',
   sa_req_from:          '開始日期',
   sa_req_to:            '結束日期',
   sa_req_reason:        '原因（可選）',
@@ -183,7 +184,7 @@ const ZH: Record<string, string> = {
   sa_req_submitted:     '申請已提交，待審批。',
   sa_req_failed:        '提交失敗，請再試。',
   sa_req_bad_dates:     '結束日期不可早於開始日期。',
-  sa_req_do_closed:     '休息日申請期未開放，暫時只可申請年假。',
+  sa_req_do_closed:     '休息日申請期未開放，年假同病假仍可申請。',
   sa_req_do_open:       '休息日申請期開放中，目標更期：',
 
   // push opt-in
@@ -354,6 +355,7 @@ const EN: Record<string, string> = {
   sa_req_type:          'Request type',
   sa_req_al:            'Annual leave (AL)',
   sa_req_do:            'Day off (DO)',
+  sa_req_sl:            'Sick leave (SL)',
   sa_req_from:          'From',
   sa_req_to:            'To',
   sa_req_reason:        'Reason (optional)',
@@ -363,7 +365,7 @@ const EN: Record<string, string> = {
   sa_req_submitted:     'Request submitted, pending approval.',
   sa_req_failed:        'Submission failed, please try again.',
   sa_req_bad_dates:     'End date cannot be before start date.',
-  sa_req_do_closed:     'Day-off requests are not open yet; annual leave can still be requested.',
+  sa_req_do_closed:     'Day-off requests are not open yet; annual and sick leave can still be requested.',
   sa_req_do_open:       'Day-off requests are open for roster period: ',
 
   // push opt-in
