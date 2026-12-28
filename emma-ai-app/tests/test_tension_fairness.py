@@ -1,5 +1,5 @@
 from datetime import date
-from emma_core.services.tension import tension_forecast, what_if, annual_duty_fairness
+from emma_core.services.tension import tension_forecast, what_if, annual_duty_fairness, fiscal_year_bounds
 
 def test_forecast_risk():
     f=tension_forecast(start=date(2027,1,1),days=3,leave=[{"date_start":"2027-01-02","date_end":"2027-01-02"}],
@@ -20,3 +20,12 @@ def test_annual_fairness_flag_over_5():
     assert not r["ok"] and r["violations"][0]["spread"]==8 and r["violations"][0]["average"]==6
     cells=[{"staff_id":"a","shift_type":"AN"}]*7+[{"staff_id":"b","shift_type":"AN"}]*2
     assert annual_duty_fairness(cells,staff)["ok"]
+
+def test_fiscal_year_hk():
+    assert fiscal_year_bounds(date(2026,12,28))==(date(2026,4,1),date(2027,3,31))
+    assert fiscal_year_bounds(date(2027,2,1))==(date(2026,4,1),date(2027,3,31))
+    assert fiscal_year_bounds(date(2027,4,1))==(date(2027,4,1),date(2028,3,31))
+    staff=[{"id":"a","rank":"RN"},{"id":"b","rank":"RN"}]
+    cells=[{"staff_id":"a","shift_type":"AN","date":"2026-03-31"}]*10+[{"staff_id":"b","shift_type":"AN","date":"2026-06-01"}]*2
+    r=annual_duty_fairness(cells,staff,on=date(2026,12,28))
+    assert r["fiscal_year_start"]=="2026-04-01" and r["ok"]  # prior FY excluded

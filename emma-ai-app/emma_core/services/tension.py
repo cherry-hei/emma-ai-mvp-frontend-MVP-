@@ -2,7 +2,7 @@
 
 Deterministic analytics (no LLM): risk score from leave, sick incidents,
 public holidays and coverage gaps. Annual fairness: per duty type + rank,
-max-min count across staff over 12 months must be <= 5 duties.
+max-min count across staff within fiscal year (HK default 1 Apr-31 Mar, configurable) must be <= 5 duties.
 """
 from __future__ import annotations
 from collections import Counter, defaultdict
@@ -49,8 +49,22 @@ def what_if(*, forecast: dict, headcount_change: int = 0, agency_rate_per_shift:
             "estimated_agency_cost": round(total_gap*agency_rate_per_shift,2),
             "estimated_labour_cost_change": round(headcount_change*len(cells)*shift_hours*hourly_cost,2)}
 
-def annual_duty_fairness(cells: list[dict], staff: list[dict], *, max_spread: int = MAX_DUTY_SPREAD) -> dict:
-    """cells: {staff_id, shift_type/duty, date}; staff: {id, rank}. 12-month window handled by caller/query."""
+def fiscal_year_bounds(on: Date, *, start_month: int = 4, start_day: int = 1) -> tuple[Date, Date]:
+    """Hong Kong fiscal year default 1 Apr-31 Mar; configurable per facility."""
+    start = Date(on.year, start_month, start_day)
+    if on < start:
+        start = Date(on.year-1, start_month, start_day)
+    try:
+        nxt = Date(start.year+1, start_month, start_day)
+    except ValueError:
+        nxt = Date(start.year+1, start_month, 28)
+    return start, nxt - timedelta(days=1)
+
+def annual_duty_fairness(cells: list[dict], staff: list[dict], *, max_spread: int = MAX_DUTY_SPREAD,
+                         on: Date | None = None, fiscal_start_month: int = 4, fiscal_start_day: int = 1) -> dict:
+    """cells: {staff_id, shift_type/duty, date}; staff: {id, rank}. Fiscal-year window (not rolling 12m)."""
+    fy_start, fy_end = fiscal_year_bounds(on or hk_today(), start_month=fiscal_start_month, start_day=fiscal_start_day)
+    cells = [c for c in cells if not c.get("date") or fy_start <= as_date(c.get("date")) <= fy_end]
     rank_of = {s["id"]: s.get("rank") or "unknown" for s in staff}
     counts: dict[tuple, Counter] = defaultdict(Counter)
     for c in cells:
@@ -73,7 +87,7 @@ def annual_duty_fairness(cells: list[dict], staff: list[dict], *, max_spread: in
                  "within_limit": (mx-mn) <= max_spread, "counts": vals}
             groups.append(g)
             if not g["within_limit"]: violations.append(g)
-    return {"max_spread_allowed": max_spread, "groups": groups, "violations": violations,
+    return {"fiscal_year_start": iso(fy_start), "fiscal_year_end": iso(fy_end), "max_spread_allowed": max_spread, "groups": groups, "violations": violations,
             "ok": not violations}
 
 def _rows(client, table, facility_id):
@@ -91,12 +105,17 @@ def forecast_for_facility(client, facility_id: str, start: Date | None = None, d
     return tension_forecast(start=start, days=days, leave=_rows(client,"leave_requests",facility_id),
         incidents=_rows(client,"sl_incidents",facility_id), holidays=holidays, headcount=len(staff))
 
-def annual_fairness_for_facility(client, facility_id: str, *, max_spread: int = MAX_DUTY_SPREAD) -> dict:
+def annual_fairness_for_facility(client, facility_id: str, *, max_spread: int = MAX_DUTY_SPREAD,
+                                 fiscal_start_month: int = 4, fiscal_start_day: int = 1) -> dict:
     staff = _rows(client, "staff", facility_id)
-    since = hk_today() - timedelta(days=365)
+    # Facility config override if present
+    for cfg in _rows(client, "facility_configs", facility_id):
+        v = cfg.get("value") or cfg.get("config") or {}
+        if isinstance(v, dict) and "fiscal_start_month" in v:
+            fiscal_start_month = int(v["fiscal_start_month"]); fiscal_start_day = int(v.get("fiscal_start_day",1))
     cells=[]
     for a in _rows(client, "shift_assignments", facility_id):
         sh = a.get("shift") or {}
-        cells.append({"staff_id": a.get("staff_id"), "shift_type": a.get("shift_type") or sh.get("shift_type")})
+        cells.append({"staff_id": a.get("staff_id"), "shift_type": a.get("shift_type") or sh.get("shift_type"), "date": sh.get("date") or a.get("date")})
     # shift_assignments rows may not embed shift; duty may be in tasks
-    return annual_duty_fairness(cells, staff, max_spread=max_spread)
+    return annual_duty_fairness(cells, staff, max_spread=max_spread, fiscal_start_month=fiscal_start_month, fiscal_start_day=fiscal_start_day)
