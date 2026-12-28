@@ -1,7 +1,8 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { api } from '@/lib/api'
+import { useEffect, useState, type FormEvent } from 'react'
+import { api, apiFetch } from '@/lib/api'
+import { hkDatePlusDays } from '@/lib/hkDate'
 import type { LeaveRequest, MyProfile } from '@/lib/apiTypes'
 import { useLang } from '@/components/layout/LanguageContext'
 import { useAuth, roleLabel } from '@/components/layout/AuthContext'
@@ -65,6 +66,139 @@ function SettingsCard() {
         {t('sa_sign_out')}
       </button>
     </div>
+  )
+}
+
+interface DutyWindow {
+  status: 'open' | 'scheduled' | 'expired' | 'closed'
+  target_start: string | null
+  target_end: string | null
+}
+
+// Staff self-service request entry. The backend create endpoint and the
+// manager Approval Centre already existed; this form is the missing link
+// that actually calls api.createLeaveRequest. Annual leave is not gated by
+// the duty window; day-off requests are, and the server re-checks the
+// window on submit, so a stale "open" here cannot bypass it.
+function NewRequestForm({ onSubmitted }: { onSubmitted: () => void }) {
+  const { t } = useLang()
+  const [open, setOpen] = useState(false)
+  const [type, setType] = useState<'AL' | 'DO'>('AL')
+  const [from, setFrom] = useState(() => hkDatePlusDays(7))
+  const [to, setTo] = useState(() => hkDatePlusDays(7))
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  const [windowState, setWindowState] = useState<DutyWindow | null>(null)
+
+  useEffect(() => {
+    if (!open || windowState) return
+    let active = true
+    apiFetch<DutyWindow>('/request-windows/duty')
+      .then((value) => { if (active) setWindowState(value) })
+      .catch(() => { if (active) setWindowState({ status: 'closed', target_start: null, target_end: null }) })
+    return () => { active = false }
+  }, [open, windowState])
+
+  const doOpen = windowState?.status === 'open'
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    if (busy) return
+    setError('')
+    setMessage('')
+    if (!from || !to || to < from) {
+      setError(t('sa_req_bad_dates'))
+      return
+    }
+    setBusy(true)
+    try {
+      await api.createLeaveRequest({
+        leave_type: type,
+        date_start: from,
+        date_end: to,
+        reason: reason.trim() || undefined,
+      })
+      setMessage(t('sa_req_submitted'))
+      setReason('')
+      setOpen(false)
+      onSubmitted()
+    } catch (e) {
+      // Keep the draft so the staff member can fix and resubmit.
+      setError(e instanceof Error ? e.message : t('sa_req_failed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!open) {
+    return (
+      <div className="mt-3">
+        {message && <p role="status" className="mb-2 text-xs text-emerald-600">{message}</p>}
+        <button
+          type="button"
+          onClick={() => { setMessage(''); setOpen(true) }}
+          className="w-full rounded-xl bg-[#e87a8e] px-4 py-3 text-sm font-semibold text-white transition hover:opacity-90"
+        >
+          + {t('sa_new_request')}
+        </button>
+      </div>
+    )
+  }
+
+  const inputCls = 'mt-1 w-full rounded-lg border border-gray-200 bg-white p-2 text-sm text-gray-800'
+  return (
+    <form onSubmit={submit} className="mt-3 space-y-3 rounded-xl bg-gray-50 p-3">
+      <label className="block text-xs text-gray-500">
+        {t('sa_req_type')}
+        <select
+          value={type}
+          onChange={(e) => setType(e.target.value as 'AL' | 'DO')}
+          className={inputCls}
+        >
+          <option value="AL">{t('sa_req_al')}</option>
+          <option value="DO" disabled={!doOpen}>{t('sa_req_do')}</option>
+        </select>
+      </label>
+      <p className="text-xs text-gray-400">
+        {doOpen
+          ? `${t('sa_req_do_open')}${windowState?.target_start ?? ''} – ${windowState?.target_end ?? ''}`
+          : t('sa_req_do_closed')}
+      </p>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="block text-xs text-gray-500">
+          {t('sa_req_from')}
+          <input type="date" required value={from} onChange={(e) => setFrom(e.target.value)} className={inputCls} />
+        </label>
+        <label className="block text-xs text-gray-500">
+          {t('sa_req_to')}
+          <input type="date" required value={to} min={from} onChange={(e) => setTo(e.target.value)} className={inputCls} />
+        </label>
+      </div>
+      <label className="block text-xs text-gray-500">
+        {t('sa_req_reason')}
+        <input type="text" value={reason} onChange={(e) => setReason(e.target.value)} className={inputCls} />
+      </label>
+      {error && <p role="alert" className="rounded-lg bg-rose-50 p-2 text-xs text-rose-700">{error}</p>}
+      <div className="flex gap-2">
+        <button
+          type="submit"
+          disabled={busy}
+          className="flex-1 rounded-xl bg-[#e87a8e] px-4 py-2.5 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-40"
+        >
+          {busy ? t('sa_req_submitting') : t('sa_req_submit')}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => setOpen(false)}
+          className="rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-sm font-medium text-gray-600"
+        >
+          {t('sa_req_cancel')}
+        </button>
+      </div>
+    </form>
   )
 }
 
@@ -185,6 +319,7 @@ export default function ProfileScreen() {
 
       <div className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm">
         <h4 className="text-sm font-semibold text-gray-900">{t('sa_my_requests')}</h4>
+        <NewRequestForm onSubmitted={() => { api.leaveRequests().then(setLeave).catch(() => {}) }} />
         {leave.length === 0 ? (
           <p className="mt-2 text-xs text-gray-400">{t('sa_no_requests')}</p>
         ) : (
