@@ -430,3 +430,28 @@ def test_shift_preference_requires_an_open_window_and_an_active_code(monkeypatch
         leave_router.create_request(request, ctx)
     assert exc.value.status_code == 422
     assert exc.value.detail["code"] == "invalid_shift_code"
+
+
+def test_staff_self_service_al_request_creates_pending_row(monkeypatch):
+    """Issue #19: the staff form posts AL with no staff_id; the router must
+    resolve the caller's own staff record and create a pending request even
+    while the duty/day-off window is closed (AL is not window-gated)."""
+    client = Client({"staff": [{"id": "s-front", "facility_id": "f1"}]})
+    captured = {}
+
+    def fake_create(_client, facility_id, **kwargs):
+        captured.update(facility_id=facility_id, **kwargs)
+        return {"id": "lr-1", "status": "pending", **kwargs}
+
+    monkeypatch.setattr(leave_router, "get_service_client", lambda: object())
+    monkeypatch.setattr(leave_router.svc, "create_request", fake_create)
+    body = LeaveRequestCreate(
+        leave_type="AL", date_start=date(2027, 1, 10), date_end=date(2027, 1, 12),
+    )
+    row = leave_router.create_request(
+        body, _ctx(client, profile_id="p-front", role="FRONTLINE", staff_id="s-front"),
+    )
+    assert row["status"] == "pending"
+    assert captured["staff_id"] == "s-front"
+    assert captured["facility_id"] == "f1"
+    assert captured["leave_type"] == "AL"
