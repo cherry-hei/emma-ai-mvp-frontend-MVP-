@@ -242,6 +242,11 @@ class SolverModel:
     slot_by_id: dict                    # slot_id -> DemandSlot
     lock_errors: list = field(default_factory=list)
     staffing_short: dict = field(default_factory=dict)
+    # Elastic fallback only: name -> slack var for a relaxed hard rule
+    # (locks, work-pattern minimums, duty-spread cap), with the message that
+    # explains the relaxation. Empty in a normal (strict) model.
+    elastic_slack: dict = field(default_factory=dict)
+    elastic_messages: dict = field(default_factory=dict)
 
 
 def _naac_constraints(model, inputs, dates, x, works):
@@ -347,7 +352,13 @@ def _naac_constraints(model, inputs, dates, x, works):
     return short, preferences
 
 
-def build_model(inputs: SolverInputs) -> SolverModel:
+def build_model(inputs: SolverInputs, *, elastic: bool = False) -> SolverModel:
+    """Build the CP-SAT model. With ``elastic=True`` the hard rules that can
+    make the whole model infeasible (locked assignments, part-time
+    work-pattern minimums, the annual duty-spread cap) become heavily
+    penalised slack instead, so a partial roster with a deficit report is
+    returned rather than an empty infeasible result. Coverage/ratio slack
+    already exists in both modes."""
     from ortools.sat.python import cp_model
 
     model = cp_model.CpModel()
@@ -370,38 +381,106 @@ def build_model(inputs: SolverInputs) -> SolverModel:
 
     # locks: a pin can force an otherwise-ineligible pair; also detect contradictions
     lock_errors: list[str] = []
+    elastic_slack: dict = {}
+    elastic_messages: dict = {}
+
+    def _relax(name: str, message: str, *, fixed: bool = False):
+        """Slack var that is 1 when the named hard rule had to be relaxed."""
+        var = model.NewIntVar(1, 1, name) if fixed else model.NewBoolVar(name)
+        elastic_slack[name] = var
+        elastic_messages[name] = message
+        return var
+
     if inputs.naac:
         for sid, day, code in inputs.cell_locks:
             choices = [sl for sl in inputs.demand if sl.date == day and (sid, sl.id) in x]
             if code is None:
-                model.Add(sum(x[sid, sl.id] for sl in choices) == 0)
+                if elastic and choices:
+                    slack = _relax(
+                        f"elastic_cell_lock_off_{sid}_{day}",
+                        f"Locked day off on {day} was relaxed in the partial roster.",
+                    )
+                    model.AddMaxEquality(slack, [x[sid, sl.id] for sl in choices])
+                elif not elastic:
+                    model.Add(sum(x[sid, sl.id] for sl in choices) == 0)
                 continue
             pinned = [x[sid, sl.id] for sl in choices if sl.shift_type == code]
             if not pinned:
                 lock_errors.append(f"Approved duty {code} on {day} cannot be assigned.")
+                if elastic:
+                    _relax(
+                        f"elastic_cell_lock_{sid}_{day}",
+                        f"Approved duty {code} on {day} cannot be assigned "
+                        "(relaxed in the partial roster).",
+                        fixed=True,
+                    )
                 continue
-            model.Add(sum(pinned) == 1)
-            model.Add(sum(x[sid, sl.id] for sl in choices) == 1)
+            if elastic:
+                slack = _relax(
+                    f"elastic_cell_lock_{sid}_{day}",
+                    f"Approved duty {code} on {day} was relaxed in the partial roster.",
+                )
+                model.Add(slack >= 1 - sum(x[sid, sl.id] for sl in pinned))
+                model.Add(slack >= sum(x[sid, sl.id] for sl in choices) - 1)
+            else:
+                model.Add(sum(pinned) == 1)
+                model.Add(sum(x[sid, sl.id] for sl in choices) == 1)
         for slot in inputs.demand:
             for owner in sorted({task.staff_id for task in slot.tasks}):
                 key = (owner, slot.id)
                 if key not in x:
                     lock_errors.append(f"Review assigned tasks on {slot.date} {slot.shift_type}: owner unavailable.")
+                    if elastic:
+                        _relax(
+                            f"elastic_task_owner_{owner}_{slot.id}",
+                            f"Assigned tasks on {slot.date} {slot.shift_type}: "
+                            "owner unavailable (relaxed in the partial roster).",
+                            fixed=True,
+                        )
+                elif elastic:
+                    slack = _relax(
+                        f"elastic_task_owner_{owner}_{slot.id}",
+                        f"Task owner for {slot.date} {slot.shift_type} was "
+                        "relaxed in the partial roster.",
+                    )
+                    model.Add(slack + x[key] == 1)
                 else:
                     model.Add(x[key] == 1)
     for lock in inputs.locks:
         sl = slot_by_id.get(lock.slot_id)
         if sl is None:
             lock_errors.append(f"Locked slot {lock.slot_id} is not in this period's demand.")
+            if elastic:
+                _relax(
+                    f"elastic_lock_{lock.staff_id}_{lock.slot_id}",
+                    f"Locked slot {lock.slot_id} is not in this period's demand "
+                    "(relaxed in the partial roster).",
+                    fixed=True,
+                )
             continue
         key = (lock.staff_id, lock.slot_id)
         if lock.pin and key not in x:
             lock_errors.append(
                 f"Locked assignment is ineligible: staff {lock.staff_id}, slot {lock.slot_id}."
             )
+            if elastic:
+                _relax(
+                    f"elastic_lock_{lock.staff_id}_{lock.slot_id}",
+                    f"Locked assignment is ineligible for {sl.date} {sl.shift_type} "
+                    "(relaxed in the partial roster).",
+                    fixed=True,
+                )
             continue
         if key in x:
-            model.Add(x[key] == (1 if lock.pin else 0))
+            if elastic:
+                slack = _relax(
+                    f"elastic_lock_{lock.staff_id}_{lock.slot_id}",
+                    f"Locked assignment for {sl.date} {sl.shift_type} was "
+                    "relaxed in the partial roster.",
+                )
+                model.Add(slack + x[key] == 1) if lock.pin else model.Add(slack == x[key])
+            else:
+                model.Add(x[key] == (1 if lock.pin else 0))
     _detect_lock_conflicts(inputs, slot_by_id, lock_errors)
 
     # ── #3 required coverage (elastic: staff + agency + gap slack) ───────────
@@ -558,7 +637,17 @@ def build_model(inputs: SolverInputs) -> SolverModel:
                         or day.weekday() in pattern.allowed_weekdays
                     )
                 )
-                model.Add(worked + leave_credit >= max(0, window_minimum))
+                if elastic and window_minimum > 0:
+                    name = f"elastic_weekly_min_{s.id}_{week_start}"
+                    shortfall = model.NewIntVar(0, window_minimum, name)
+                    model.Add(shortfall >= window_minimum - worked - leave_credit)
+                    elastic_slack[name] = shortfall
+                    elastic_messages[name] = (
+                        f"Weekly minimum of {window_minimum} day(s) from "
+                        f"{week_start} could not be met in the partial roster."
+                    )
+                else:
+                    model.Add(worked + leave_credit >= max(0, window_minimum))
                 model.Add(worked <= max(0, window_maximum))
                 week_start += timedelta(days=7)
 
@@ -578,7 +667,17 @@ def build_model(inputs: SolverInputs) -> SolverModel:
                         or day.weekday() in pattern.allowed_weekdays
                     )
                 )
-                model.Add(worked + leave_credit >= max(0, minimum))
+                if elastic and minimum > 0:
+                    name = f"elastic_fortnightly_min_{s.id}_{block_start}"
+                    shortfall = model.NewIntVar(0, minimum, name)
+                    model.Add(shortfall >= minimum - worked - leave_credit)
+                    elastic_slack[name] = shortfall
+                    elastic_messages[name] = (
+                        f"Fortnightly minimum of {minimum} day(s) from "
+                        f"{block_start} could not be met in the partial roster."
+                    )
+                else:
+                    model.Add(worked + leave_credit >= max(0, minimum))
                 model.Add(worked <= max(0, maximum))
                 block_start += timedelta(days=14)
 
@@ -654,8 +753,11 @@ def build_model(inputs: SolverInputs) -> SolverModel:
                     if sl.shift_type.upper() in inputs.night_shift_types
                 ) <= remaining)
 
-    penalties, soft_ub, raw_unmet = _build_penalties(model, inputs, dates, total_demand_minutes,
-                                                     x, agency, ot, works)
+    penalties, soft_ub, raw_unmet = _build_penalties(
+        model, inputs, dates, total_demand_minutes, x, agency, ot, works,
+        elastic_slack=elastic_slack if elastic else None,
+        elastic_messages=elastic_messages if elastic else None,
+    )
 
     staffing_short = {}
     if inputs.naac:
@@ -668,10 +770,12 @@ def build_model(inputs: SolverInputs) -> SolverModel:
         model=model, inputs=inputs, x=x, agency=agency, gap=gap, ratio_short=ratio_short,
         ot=ot, works=works, penalties=penalties, soft_ub=soft_ub, raw_unmet=raw_unmet,
         eligible_by_slot=eligible_by_slot, slot_by_id=slot_by_id, lock_errors=lock_errors,
+        elastic_slack=elastic_slack, elastic_messages=elastic_messages,
     )
 
 
-def _build_penalties(model, inputs, dates, total_demand_minutes, x, agency, ot, works):
+def _build_penalties(model, inputs, dates, total_demand_minutes, x, agency, ot, works,
+                     elastic_slack=None, elastic_messages=None):
     """Five soft-penalty terms on a shared minute-equivalent scale, so A/B/C
     weights compare like-for-like (a day of debt/deviation ≈ one shift =
     NOMINAL_SHIFT_MIN). Returns (penalties, soft_ub, raw_unmet)."""
@@ -824,12 +928,19 @@ def _build_penalties(model, inputs, dates, total_demand_minutes, x, agency, ot, 
                 if len(vals)>=2:
                     mx=model.NewIntVar(0,400,f"annual_{duty}_{rank}_max"); mn=model.NewIntVar(0,400,f"annual_{duty}_{rank}_min")
                     model.AddMaxEquality(mx,vals); model.AddMinEquality(mn,vals)
-                    if getattr(inputs,"duty_spread_hard",False):
+                    if getattr(inputs,"duty_spread_hard",False) and elastic_slack is None:
                         model.Add(mx-mn <= inputs.max_duty_spread)
                     else:
                         excess=model.NewIntVar(0,400,f"annual_{duty}_{rank}_excess")
                         model.Add(excess >= (mx-mn)-inputs.max_duty_spread)
                         extra_fairness += NOMINAL_SHIFT_MIN*excess
+                        if getattr(inputs,"duty_spread_hard",False) and elastic_slack is not None:
+                            name=f"elastic_duty_spread_{duty}_{rank}"
+                            elastic_slack[name]=excess
+                            elastic_messages[name]=(
+                                f"Annual {duty} duty spread for {rank} exceeds "
+                                f"{inputs.max_duty_spread} in the partial roster."
+                            )
     p_fairness = p_fairness + extra_fairness
     penalties = {"agency": p_agency, "ot": p_ot, "future_debt": p_future_debt,
                  "unmet": p_unmet, "fairness": p_fairness}
@@ -862,7 +973,8 @@ def apply_objective(sm: SolverModel, weights) -> None:
     """Minimize BIG_M·(hard slack) + Σ weight·penalty. The hard term dominates so
     the solver eliminates coverage/ratio gaps before optimizing soft trade-offs."""
     p = sm.penalties
-    hard = sum(sm.gap.values()) + sum(sm.ratio_short.values()) + sum(sm.staffing_short.values())
+    hard = (sum(sm.gap.values()) + sum(sm.ratio_short.values())
+            + sum(sm.staffing_short.values()) + sum(sm.elastic_slack.values()))
     sm.model.Minimize(
         BIG_M * hard
         + weights.agency * p["agency"]

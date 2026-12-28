@@ -1,11 +1,13 @@
 "use client"
 
-import { useState, useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useLang } from '@/components/layout/LanguageContext'
-import type { ShiftDef, StaffLite } from '@/lib/apiTypes'
+import { api } from '@/lib/api'
+import { bulkAssignError, expandBulkDates } from '@/lib/bulk-roster'
+import type { BulkAssignResult, ShiftDef, StaffLite } from '@/lib/apiTypes'
 
 const PINK = '#E8187A'
 const WEEKDAYS_EN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
@@ -14,55 +16,83 @@ const WEEKDAYS_ZH = ['一', '二', '三', '四', '五', '六', '日']
 export interface BatchCreateShiftModalProps {
   open: boolean
   onClose: () => void
+  /** Manual draft version the cells are written into. */
+  rosterVersionId: string
   staff: StaffLite[]
   shiftDefs: ShiftDef[]
-  dates: string[]
-  onBatchCreated: (count: number) => void
+  /** Period bounds (YYYY-MM-DD); the date range defaults to the whole period. */
+  periodStart: string
+  periodEnd: string
+  onBatchCreated: (result: BulkAssignResult) => void
 }
 
+/**
+ * Bulk rostering: one shift type x selected staff x date range (filtered by
+ * weekday), written through POST /shifts/bulk-assign. Existing cells are
+ * skipped and reported unless overwrite is ticked.
+ */
 export function BatchCreateShiftModal({
-  open, onClose, staff, shiftDefs, dates, onBatchCreated,
+  open, onClose, rosterVersionId, staff, shiftDefs,
+  periodStart, periodEnd, onBatchCreated,
 }: BatchCreateShiftModalProps) {
   const { lang } = useLang()
   const isZH = lang === 'zh'
 
   const L = {
-    title: isZH ? '批量建立更期' : 'Batch Create Shifts',
-    subtitle: isZH ? '為多名員工快速排更' : 'Quickly assign shifts to multiple staff',
+    title: isZH ? '批量排更' : 'Batch Assign Shifts',
+    subtitle: isZH ? '為多名員工在日期範圍內快速排更' : 'Assign one shift to many staff over a date range',
     selectStaff: isZH ? '選擇員工（可多選）' : 'Select Staff (multi-select)',
     selectShift: isZH ? '更別類型' : 'Shift Type',
-    selectDays: isZH ? '適用日期（星期幾）' : 'Apply to Days',
+    dateRange: isZH ? '日期範圍' : 'Date Range',
+    selectDays: isZH ? '適用星期' : 'Apply to Weekdays',
     preview: isZH ? '預覽' : 'Preview',
-    assignments: isZH ? '個排班' : ' assignments',
+    assignments: isZH ? '個排班格' : ' cells',
     cancel: isZH ? '取消' : 'Cancel',
+    close: isZH ? '關閉' : 'Close',
     create: isZH ? '批量建立' : 'Create All',
-    rank: isZH ? '職級' : 'Rank',
     allRanks: isZH ? '所有職級' : 'All Ranks',
-    noStaff: isZH ? '請先選擇員工' : 'Select staff first',
+    overwrite: isZH ? '覆寫已有更次的格子' : 'Overwrite cells that already have a shift',
+    overwriteHint: isZH ? '不勾選時，已有更次的格子會跳過並列出。' : 'Unticked, occupied cells are skipped and reported.',
+  }
+  const errorText: Record<string, string> = {
+    select_shift: isZH ? '請選擇更別' : 'Select a shift type',
+    select_staff: isZH ? '請先選擇員工' : 'Select staff first',
+    bad_range: isZH ? '日期範圍不正確' : 'Check the date range',
+    select_days: isZH ? '請選擇至少一個星期' : 'Select at least one weekday',
+    no_matching_dates: isZH ? '日期範圍內沒有符合的星期' : 'No matching dates in range',
+    too_many_cells: isZH ? '一次最多 1000 格，請縮小範圍' : 'Limited to 1000 cells per request',
   }
 
   const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>([])
   const [shiftType, setShiftType] = useState('')
-  const [selectedDays, setSelectedDays] = useState<number[]>([0, 1, 2, 3, 4]) // Mon-Fri default
+  const [dateStart, setDateStart] = useState(periodStart)
+  const [dateEnd, setDateEnd] = useState(periodEnd)
+  const [selectedDays, setSelectedDays] = useState<number[]>([0, 1, 2, 3, 4])
   const [rankFilter, setRankFilter] = useState('ALL')
+  const [overwrite, setOverwrite] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [result, setResult] = useState<BulkAssignResult | null>(null)
 
   const ranks = useMemo(() => ['ALL', ...Array.from(new Set(staff.map(s => s.rank))).sort()], [staff])
   const filteredStaff = useMemo(
     () => rankFilter === 'ALL' ? staff : staff.filter(s => s.rank === rankFilter),
-    [staff, rankFilter]
+    [staff, rankFilter],
   )
+  const matchingDates = useMemo(
+    () => expandBulkDates(dateStart, dateEnd, selectedDays),
+    [dateStart, dateEnd, selectedDays],
+  )
+  const totalAssignments = selectedStaffIds.length * matchingDates.length
+  const formError = bulkAssignError({
+    staffCount: selectedStaffIds.length, shiftType, dateStart, dateEnd,
+    weekdays: selectedDays,
+  })
 
-  const weekdays = isZH ? WEEKDAYS_ZH : WEEKDAYS_EN
-
-  const toggleDay = (day: number) => {
-    setSelectedDays(prev => prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day])
-  }
-
-  const toggleStaff = (id: string) => {
+  const toggleDay = (day: number) =>
+    setSelectedDays(prev => prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day].sort())
+  const toggleStaff = (id: string) =>
     setSelectedStaffIds(prev => prev.includes(id) ? prev.filter(s => s !== id) : [...prev, id])
-  }
-
   const selectAllFiltered = () => {
     const ids = filteredStaff.map(s => s.id)
     setSelectedStaffIds(prev => {
@@ -72,31 +102,38 @@ export function BatchCreateShiftModal({
     })
   }
 
-  // Calculate how many assignments this will create
-  const matchingDates = useMemo(() => {
-    return dates.filter(iso => {
-      const d = new Date(`${iso}T00:00:00Z`)
-      const dow = d.getUTCDay()
-      // Convert JS day (0=Sun) to our format (0=Mon)
-      const adjusted = dow === 0 ? 6 : dow - 1
-      return selectedDays.includes(adjusted)
-    })
-  }, [dates, selectedDays])
-
-  const totalAssignments = selectedStaffIds.length * matchingDates.length
-
   async function handleCreate() {
-    if (!shiftType || selectedStaffIds.length === 0 || matchingDates.length === 0) return
+    if (formError || busy) return
     setBusy(true)
-    // In production this would call the API for each assignment
-    // For now we simulate the batch operation
-    onBatchCreated(totalAssignments)
-    setBusy(false)
-    onClose()
+    setError('')
+    try {
+      const created = await api.bulkAssign({
+        roster_version_id: rosterVersionId,
+        staff_ids: selectedStaffIds,
+        date_start: dateStart,
+        date_end: dateEnd,
+        shift_type: shiftType,
+        weekdays: selectedDays,
+        overwrite,
+      })
+      setResult(created)
+      onBatchCreated(created)
+    } catch (e) {
+      // Keep the selection so the manager can fix and retry; nothing is
+      // reported as created unless the backend confirmed it.
+      setError(e instanceof Error ? e.message : (isZH ? '批量排更失敗' : 'Bulk assign failed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const staffName = (id: string) => {
+    const member = staff.find(s => s.id === id)
+    return member ? (member.name_en || member.name) : id
   }
 
   return (
-    <Dialog open={open} onOpenChange={onClose}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
       <DialogContent className="w-[min(96vw,700px)] max-w-none rounded-2xl max-h-[90vh] overflow-hidden p-0">
         <div className="flex flex-col max-h-[90vh]">
           <DialogHeader className="px-6 pt-6 pb-3 border-b border-gray-100">
@@ -110,7 +147,6 @@ export function BatchCreateShiftModal({
           </DialogHeader>
 
           <div className="px-6 py-4 overflow-y-auto space-y-4">
-            {/* Shift type selection */}
             <div>
               <label className="text-[9px] font-bold text-gray-500 uppercase tracking-wider">{L.selectShift}</label>
               <Select value={shiftType} onValueChange={setShiftType}>
@@ -118,21 +154,34 @@ export function BatchCreateShiftModal({
                   <SelectValue placeholder={L.selectShift} />
                 </SelectTrigger>
                 <SelectContent>
-                  {shiftDefs.filter(sd => sd.is_working && sd.available_for_assignment !== false).map(sd => (
+                  {shiftDefs.filter(sd => sd.available_for_assignment !== false).map(sd => (
                     <SelectItem key={sd.id} value={sd.shift_type}>
-                      {sd.shift_type}{sd.label ? ` · ${sd.label}` : ''} ({sd.start_time?.slice(0,5) || '?'}-{sd.end_time?.slice(0,5) || '?'})
+                      {sd.shift_type}{sd.label ? ` · ${sd.label}` : ''} ({sd.start_time?.slice(0, 5) || '?'}-{sd.end_time?.slice(0, 5) || '?'})
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
 
-            {/* Day selection */}
+            <div>
+              <label className="text-[9px] font-bold text-gray-500 uppercase tracking-wider">{L.dateRange}</label>
+              <div className="mt-1.5 flex items-center gap-2">
+                <input type="date" value={dateStart} min={periodStart} max={periodEnd}
+                  onChange={(e) => setDateStart(e.target.value)}
+                  className="rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs" />
+                <span className="text-xs text-gray-400">→</span>
+                <input type="date" value={dateEnd} min={periodStart} max={periodEnd}
+                  onChange={(e) => setDateEnd(e.target.value)}
+                  className="rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-xs" />
+              </div>
+            </div>
+
             <div>
               <label className="text-[9px] font-bold text-gray-500 uppercase tracking-wider">{L.selectDays}</label>
               <div className="flex gap-2 mt-1.5">
-                {weekdays.map((day, i) => (
+                {(isZH ? WEEKDAYS_ZH : WEEKDAYS_EN).map((day, i) => (
                   <button key={i} type="button" onClick={() => toggleDay(i)}
+                    aria-pressed={selectedDays.includes(i)}
                     className="w-9 h-9 rounded-lg text-xs font-bold border transition-all"
                     style={{
                       background: selectedDays.includes(i) ? PINK : '#fff',
@@ -145,7 +194,6 @@ export function BatchCreateShiftModal({
               </div>
             </div>
 
-            {/* Staff selection */}
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <label className="text-[9px] font-bold text-gray-500 uppercase tracking-wider">{L.selectStaff}</label>
@@ -172,8 +220,17 @@ export function BatchCreateShiftModal({
               </div>
             </div>
 
-            {/* Preview */}
-            {totalAssignments > 0 && (
+            <label className="flex items-start gap-2 cursor-pointer">
+              <input type="checkbox" checked={overwrite}
+                onChange={(e) => setOverwrite(e.target.checked)}
+                className="mt-0.5 rounded border-gray-300" />
+              <span>
+                <span className="block text-xs font-semibold text-gray-700">{L.overwrite}</span>
+                <span className="block text-[10px] text-gray-400">{L.overwriteHint}</span>
+              </span>
+            </label>
+
+            {totalAssignments > 0 && !result && (
               <div className="rounded-xl p-3 text-center" style={{ background: '#fce8f3' }}>
                 <div className="text-sm font-bold" style={{ color: PINK }}>
                   {L.preview}: {totalAssignments}{L.assignments}
@@ -183,12 +240,36 @@ export function BatchCreateShiftModal({
                 </div>
               </div>
             )}
+
+            {error && <div role="alert" className="text-xs text-rose-600">{error}</div>}
+
+            {result && (
+              <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
+                <div className="font-bold">
+                  {isZH
+                    ? `已建立 ${result.created} 格、更新 ${result.updated} 格、跳過 ${result.skipped.length} 格`
+                    : `Created ${result.created}, updated ${result.updated}, skipped ${result.skipped.length}`}
+                </div>
+                {result.skipped.length > 0 && (
+                  <ul className="mt-1 max-h-24 overflow-y-auto text-[10px] text-emerald-700">
+                    {result.skipped.slice(0, 20).map((item, i) => (
+                      <li key={i}>{staffName(item.staff_id)} · {item.date} · {item.reason}</li>
+                    ))}
+                    {result.skipped.length > 20 && (
+                      <li>{isZH ? `…另有 ${result.skipped.length - 20} 格` : `…and ${result.skipped.length - 20} more`}</li>
+                    )}
+                  </ul>
+                )}
+              </div>
+            )}
           </div>
 
-          {/* Footer */}
           <div className="px-6 py-4 border-t border-gray-100 flex items-center justify-between">
-            <Button variant="outline" onClick={onClose} className="rounded-xl text-xs">{L.cancel}</Button>
-            <Button onClick={handleCreate} disabled={busy || !shiftType || totalAssignments === 0}
+            <Button variant="outline" onClick={onClose} className="rounded-xl text-xs">
+              {result ? L.close : L.cancel}
+            </Button>
+            <Button onClick={handleCreate} disabled={busy || !!formError}
+              title={formError ? errorText[formError] : undefined}
               className="rounded-xl text-xs text-white" style={{ background: PINK }}>
               {busy ? '…' : `${L.create} (${totalAssignments})`}
             </Button>

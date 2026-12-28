@@ -24,6 +24,7 @@ def _hard_units(sm: SolverModel, solver) -> int:
     return (
         sum(solver.Value(var) for var in sm.gap.values())
         + sum(solver.Value(var) for var in sm.staffing_short.values())
+        + sum(solver.Value(var) for var in sm.elastic_slack.values())
         + sum(
             _ratio_short_heads(sm, solver, key, var)
             for key, var in sm.ratio_short.items()
@@ -81,6 +82,13 @@ def collect_violations(sm: SolverModel, solver) -> list[Violation]:
         if solver.Value(var):
             vs.append(Violation(rule_code=ViolationCode.COVERAGE, slot_id=None,
                                 message=f"{day} NAAC staffing shortfall: {label}"))
+    for name, var in sm.elastic_slack.items():
+        if solver.Value(var):
+            vs.append(Violation(
+                rule_code=ViolationCode.ELIGIBILITY, slot_id=None,
+                message=sm.elastic_messages.get(
+                    name, "A hard rule was relaxed in the partial roster."),
+            ))
     return vs
 
 

@@ -15,6 +15,7 @@ import { canWrite } from '@/lib/permissions'
 import { reviewNotes } from '@/lib/naac-review'
 import { useLang } from '@/components/layout/LanguageContext'
 import { CreateShiftModal } from '@/components/modals/CreateShiftModal'
+import { BatchCreateShiftModal } from '@/components/modals/BatchCreateShiftModal'
 import { moveRosterViewAnchor, datesForRosterView, exactPaidMinutes, formatExactMinutes, type RosterViewMode } from '@/lib/roster-ui'
 import { AiOptionsModal } from './AiOptionsModal'
 import { CreateEventModal } from './CreateEventModal'
@@ -165,6 +166,7 @@ export function RealRosterBoard() {
   const [publishError, setPublishError] = useState('')
   const [createEventOpen, setCreateEventOpen] = useState(false)
   const [createShiftOpen, setCreateShiftOpen] = useState(false)
+  const [batchOpen, setBatchOpen] = useState(false)
   const [pendingLog, setPendingLog] = useState<SaveItem[]>([])
   const [publishedLog, setPublishedLog] = useState<SaveItem[]>([])
   const [showSaveList, setShowSaveList] = useState(false)
@@ -212,8 +214,7 @@ export function RealRosterBoard() {
     cycle: isZH ? '週期類型' : 'Cycle',
     createShift: isZH ? '➕ 新增更次' : '➕ Create Shift',
     createEvent: isZH ? '📅 新增特別事項' : '📅 Create Special Event',
-    batchCreate: isZH ? '📋 批量排更（暫不可用）' : '📋 Batch Create (unavailable)',
-    batchUnavailable: isZH ? '批量建立需要已驗證的批量排更 API；目前可使用單一更次及工作時間編輯。' : 'Batch creation needs an authenticated batch-roster API; individual shifts and task times remain available.',
+    batchCreate: isZH ? '📋 批量排更' : '📋 Batch Assign',
     saveList: isZH ? '儲存清單' : 'Save List',
     publishList: isZH ? '發佈記錄' : 'Publish List',
     saveListTitle: isZH ? '儲存清單' : 'Save List',
@@ -727,8 +728,9 @@ export function RealRosterBoard() {
               className="text-xs px-3 py-1.5 border border-gray-200 rounded-lg hover:bg-gray-50 disabled:opacity-50">
               {T.createShift}
             </button>
-            <button type="button" disabled title={T.batchUnavailable}
-              className="text-xs px-3 py-1.5 border border-gray-200 rounded-lg cursor-not-allowed opacity-50">
+            <button type="button" onClick={() => setBatchOpen(true)}
+              disabled={!editable || !grid?.rows.length || !grid?.period_start || !grid?.period_end}
+              className="text-xs px-3 py-1.5 border border-gray-200 rounded-lg hover:bg-gray-50 disabled:opacity-50">
               {T.batchCreate}
             </button>
             <button onClick={() => setCreateEventOpen(true)} disabled={!periodId}
@@ -1169,6 +1171,25 @@ export function RealRosterBoard() {
           onDeleted={({ staffName, date }) => {
             logChange('delete', T.actionDelete, `${staffName} · ${date}`)
             flash(isZH ? '更次已清除' : 'Shift cleared')
+            loadGrid(periodId, versionId)
+          }}
+        />
+      )}
+
+      {batchOpen && grid?.period_start && grid?.period_end && (
+        <BatchCreateShiftModal
+          open={batchOpen}
+          onClose={() => setBatchOpen(false)}
+          rosterVersionId={activeVersionId}
+          staff={grid.rows.map((r) => r.staff)}
+          shiftDefs={shiftDefs}
+          periodStart={grid.period_start}
+          periodEnd={grid.period_end}
+          onBatchCreated={(result) => {
+            logChange('create', T.batchCreate,
+              isZH
+                ? `建立 ${result.created} 格、更新 ${result.updated} 格、跳過 ${result.skipped.length} 格`
+                : `Created ${result.created}, updated ${result.updated}, skipped ${result.skipped.length}`)
             loadGrid(periodId, versionId)
           }}
         />
