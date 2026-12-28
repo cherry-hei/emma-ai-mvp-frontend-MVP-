@@ -168,12 +168,18 @@ def test_infeasible_scenario_returns_reasons():
     assert any("Coverage" in r or "coverage" in r for r in res.infeasible_reasons)
 
 
-def test_locked_conflict_is_infeasible():
+def test_locked_conflict_is_partial_not_empty_infeasible():
+    # Elastic fallback: conflicting locks relax to a partial roster with a
+    # deficit report instead of a 0-score empty infeasible option. The hard
+    # violation keeps it below the publish threshold.
     staff = [person("cw1", "CW")]
     demand = [slot("sA", 0, "A", A, "CW"), slot("sP", 0, "P", P, "CW")]   # overlap
     locks = (LockedAssignment("cw1", "sA", True), LockedAssignment("cw1", "sP", True))
     res = solve_plan(inputs(staff, demand, days=1, locks=locks), PlanMode.C, LIM)
-    assert res.status == SolveStatus.INFEASIBLE
+    assert res.is_partial
+    assert res.assignments
+    assert res.hard_violation_count > 0
+    assert res.constraint_score < PUBLISH_THRESHOLD
     assert any("Locked" in r or "lock" in r for r in res.infeasible_reasons)
 
 
@@ -191,11 +197,17 @@ def test_naac_cannot_pin_a_forbidden_pair_or_work_during_carried_recovery():
     pins = tuple(LockedAssignment("a", s.id, True) for s in slots)
     normal = inputs(staff, slots, locks=pins)
     assert solve_plan(normal, PlanMode.A, LIM).status != SolveStatus.INFEASIBLE
-    assert solve_plan(inputs(staff, slots, locks=pins, naac=True),
-                      PlanMode.A, LIM).status == SolveStatus.INFEASIBLE
+    # Forbidden pair / carried recovery cannot both hold: elastic partial
+    # roster, never publishable (hard violations, score below threshold).
+    forbidden = solve_plan(inputs(staff, slots, locks=pins, naac=True),
+                           PlanMode.A, LIM)
+    assert forbidden.is_partial and forbidden.hard_violation_count > 0
+    assert forbidden.constraint_score < PUBLISH_THRESHOLD
     prior = BaselineCell("a", date(2026, 6, 30), "A7N10", True)
     carried = inputs(staff, slots[:1], locks=pins[:1], naac=True, adjacent_cells=(prior,))
-    assert solve_plan(carried, PlanMode.A, LIM).status == SolveStatus.INFEASIBLE
+    carried_res = solve_plan(carried, PlanMode.A, LIM)
+    assert carried_res.is_partial and carried_res.hard_violation_count > 0
+    assert carried_res.constraint_score < PUBLISH_THRESHOLD
 
 
 def test_naac_generated_recovery_uses_no_and_o_and_cannot_be_anonymous(monkeypatch):
@@ -229,4 +241,6 @@ def test_naac_explicit_evening_post_and_next_morning():
     next_day = slot("am", 1, "A7", A, "WA")
     locks = (LockedAssignment("0", "e", True), LockedAssignment("0", "am", True))
     blocked = inputs(staff, [marked, next_day], locks=locks, naac=True)
-    assert solve_plan(blocked, PlanMode.A, LIM).status == SolveStatus.INFEASIBLE
+    blocked_res = solve_plan(blocked, PlanMode.A, LIM)
+    assert blocked_res.is_partial and blocked_res.hard_violation_count > 0
+    assert blocked_res.constraint_score < PUBLISH_THRESHOLD

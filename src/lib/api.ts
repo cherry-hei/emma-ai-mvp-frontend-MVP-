@@ -9,7 +9,7 @@
 // signals AuthContext to route to /login. Tokens live in localStorage - for a
 // higher-security posture, move auth to a server-side BFF with httpOnly cookies.
 import type {
-  AiStatus, AlertItem, ApiError, ApiStaff, CompareOptionsResponse, ComplianceQaAnswer, CreatePeriodResponse,
+  AiStatus, AlertItem, ApiError, ApiStaff, BulkAssignResult, CompareOptionsResponse, ComplianceQaAnswer, CreatePeriodResponse,
   DashboardSummary, EventTrigger, FacilityEvent, FacilityEventType, FutureDebtRow,
   EmergencyAiSuggestion, GeneratedReport, ImportJob, Incident,
   IncidentStats, JobView, KpiOverview, LeaveCategory, LeaveGroup, LeaveRequest, LeaveStats,
@@ -290,6 +290,16 @@ async function apiFetchForCredentials<T>(
 export const api = {
   me: () => apiFetch<Profile>('/auth/me'),
 
+  // Change own password: backend verifies the current password, then updates
+  // via Supabase Auth. Works for manager and staff accounts alike.
+  changePassword: (body: { current_password: string; new_password: string }) =>
+    apiFetch<{ ok: boolean }>('/auth/change-password', {
+      method: 'POST', body: JSON.stringify(body),
+    }).then(result => {
+      if (result?.ok !== true) throw new Error('Password change was not confirmed.')
+      return result
+    }),
+
   listStaff: (params?: { search?: string; rank?: string }) => {
     const q = new URLSearchParams()
     if (params?.search) q.set('search', params.search)
@@ -477,6 +487,23 @@ export const api = {
   }) => apiFetch<unknown>('/shifts', {
     method: 'PATCH', body: JSON.stringify(body),
   }).then(result => confirmCellUpsert(result) as { assignment_id: string }),
+
+  // Bulk rostering: one shift type x many staff x date range (weekdays
+  // Monday=0..Sunday=6). Existing cells are skipped unless overwrite is set;
+  // the response reports created/updated/skipped exactly.
+  bulkAssign: (body: {
+    roster_version_id: string; staff_ids: string[]
+    date_start: string; date_end: string; shift_type: string
+    weekdays?: number[]; overwrite?: boolean
+  }) => apiFetch<BulkAssignResult>('/shifts/bulk-assign', {
+    method: 'POST', body: JSON.stringify(body),
+  }).then(result => {
+    if (!result || typeof result.created !== 'number'
+      || typeof result.updated !== 'number' || !Array.isArray(result.skipped)) {
+      throw new Error('Bulk assign was not confirmed. Reload the roster to check.')
+    }
+    return result
+  }),
 
   clearCell: (versionId: string, staffId: string, date: string) => {
     const q = new URLSearchParams({ roster_version_id: versionId, staff_id: staffId, date })

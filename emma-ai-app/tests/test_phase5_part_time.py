@@ -370,11 +370,16 @@ def test_solver_enforces_pt_eligibility_and_exact_week():
             "demand": inputs.demand[:3],
         }
     )
-    assert solve_plan(
+    # Too few demand days for the exact-week minimum: elastic partial roster
+    # with the shortfall reported, not an empty infeasible result.
+    short_result = solve_plan(
         short_inputs,
         PlanMode.C,
         SolverLimits(max_seconds=5, workers=1, seed=42),
-    ).status == SolveStatus.INFEASIBLE
+    )
+    assert short_result.is_partial
+    assert short_result.hard_violation_count > 0
+    assert any("Weekly minimum" in r for r in short_result.infeasible_reasons)
 
     disallowed_leave_inputs = SolverInputs(
         facility_id=inputs.facility_id,
@@ -387,8 +392,10 @@ def test_solver_enforces_pt_eligibility_and_exact_week():
             ("pt-1", monday + timedelta(days=6)),
         }),
     )
-    assert solve_plan(
+    leave_result = solve_plan(
         disallowed_leave_inputs,
         PlanMode.C,
         SolverLimits(max_seconds=5, workers=1, seed=42),
-    ).status == SolveStatus.INFEASIBLE
+    )
+    assert leave_result.is_partial
+    assert leave_result.hard_violation_count > 0

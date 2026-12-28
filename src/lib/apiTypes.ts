@@ -167,6 +167,24 @@ export interface KpiSummary {
   fairness_spread_minutes: number
 }
 
+export interface RosterDiagnostics {
+  staff_count: number
+  eligible_staff_count: number
+  demand_slots: number
+  demand_headcount: number
+  demand_hours: number
+  capacity_hours: number
+  contracted_hours: number
+  deficit_hours: number
+  uncapped_staff_count: number
+  slots_without_eligible_staff: number
+  agency_allowed_slots: number
+  leave_unavailable_days: number
+  locked_conflicts: string[]
+  rank_demand: Array<{ rank: string; headcount: number; eligible_staff: number }>
+  messages: string[]
+}
+
 export interface RosterOption {
   plan_mode: string
   version_label: string
@@ -177,6 +195,15 @@ export interface RosterOption {
   soft_penalty_total: number
   kpi: KpiSummary
   infeasible_reasons: string[]
+  diagnostics?: RosterDiagnostics | null
+  is_partial?: boolean
+}
+
+export interface BulkAssignResult {
+  created: number
+  updated: number
+  skipped: Array<{ staff_id: string; date: string; reason: string }>
+  assignment_ids: string[]
 }
 
 export interface OptimizeResponse {

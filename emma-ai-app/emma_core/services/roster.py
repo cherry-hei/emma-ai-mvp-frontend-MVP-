@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from . import audit
 from ..constants import AssignmentStatus, OverrideAction, PublishEvent, RosterStatus
@@ -320,6 +320,93 @@ def set_cell(client, *, facility_id, roster_version_id, staff_id, date, shift_ty
                         "date": str(date), "shift_type": shift_type, "tasks": tasks},
                  actor_profile_id=changed_by)
     return assignment_id
+
+
+def bulk_assign(client, *, facility_id, roster_version_id, staff_ids,
+                date_start, date_end, shift_type, shift_def: ShiftDef,
+                weekdays=None, overwrite=False, changed_by=None) -> dict:
+    """Assign one shift type to many staff over a date range (bulk rostering).
+
+    Pre-validates the version and every staff member before writing anything,
+    then upserts cell by cell through :func:`set_cell` so manual-override and
+    audit logging stay identical to single-cell edits. Existing cells are
+    skipped (reported, not clobbered) unless ``overwrite`` is set; a reserved
+    (approved-request) cell is likewise skipped with its reason instead of
+    aborting the whole batch.
+    """
+    version_rows = (client.table("roster_versions").select("id,status")
+                    .eq("facility_id", facility_id).eq("id", roster_version_id)
+                    .limit(1).execute().data)
+    if not version_rows:
+        raise ValueError("roster version not found")
+    if str(version_rows[0].get("status")) == RosterStatus.PUBLISHED:
+        raise ValueError("published roster version is read-only")
+
+    staff_rows = (client.table("staff").select("id")
+                  .eq("facility_id", facility_id)
+                  .in_("id", list(staff_ids)).execute().data)
+    known = {row["id"] for row in staff_rows}
+    missing = [sid for sid in staff_ids if sid not in known]
+    if missing:
+        raise ValueError(f"staff member not found: {missing[0]}")
+
+    start, end = as_date(date_start), as_date(date_end)
+    dates = [
+        start + timedelta(days=offset)
+        for offset in range((end - start).days + 1)
+        if not weekdays or (start + timedelta(days=offset)).weekday() in set(weekdays)
+    ]
+
+    # Existing cells in range, so created vs updated vs skipped is exact.
+    existing_shifts = (client.table("shifts").select("id,date")
+                       .eq("roster_version_id", roster_version_id)
+                       .gte("date", str(start)).lte("date", str(end))
+                       .execute().data)
+    shift_date = {row["id"]: str(row["date"])[:10] for row in existing_shifts}
+    occupied: set[tuple[str, str]] = set()
+    if shift_date:
+        for assignment in assignments_for_shifts(client, list(shift_date)):
+            if assignment.get("staff_id"):
+                occupied.add((assignment["staff_id"], shift_date[assignment["shift_id"]]))
+
+    created = updated = 0
+    skipped: list[dict] = []
+    assignment_ids: list[str] = []
+    for staff_id in staff_ids:
+        for day in dates:
+            key = (staff_id, str(day))
+            if key in occupied and not overwrite:
+                skipped.append({"staff_id": staff_id, "date": day,
+                                "reason": "cell already has a shift"})
+                continue
+            try:
+                assignment_id = set_cell(
+                    client, facility_id=facility_id,
+                    roster_version_id=roster_version_id, staff_id=staff_id,
+                    date=day, shift_type=shift_type, shift_def=shift_def,
+                    tasks=[], changed_by=changed_by,
+                )
+            except ValueError as exc:
+                skipped.append({"staff_id": staff_id, "date": day,
+                                "reason": str(exc)})
+                continue
+            assignment_ids.append(assignment_id)
+            if key in occupied:
+                updated += 1
+            else:
+                created += 1
+            occupied.add(key)
+    audit.record(
+        client, facility_id=facility_id, action="bulk_assign",
+        entity_table="shift_assignments", entity_id=None,
+        after={"roster_version_id": roster_version_id, "shift_type": shift_type,
+               "date_start": str(start), "date_end": str(end),
+               "staff_count": len(staff_ids), "created": created,
+               "updated": updated, "skipped": len(skipped)},
+        actor_profile_id=changed_by,
+    )
+    return {"created": created, "updated": updated, "skipped": skipped,
+            "assignment_ids": assignment_ids}
 
 
 def clear_cell(client, *, facility_id, roster_version_id, staff_id, date, changed_by=None):

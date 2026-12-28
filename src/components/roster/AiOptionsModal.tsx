@@ -126,9 +126,35 @@ export function AiOptionsModal({
                       ))}
                     </div>
 
+                    {o.is_partial && (
+                      <div className="mb-2 rounded-lg bg-amber-50 border border-amber-200 px-2 py-1 text-[10px] font-bold text-amber-800">
+                        {isZH ? '部分更表（已放寬硬性規則，未可發佈）' : 'Partial roster (hard rules relaxed, not publishable)'}
+                      </div>
+                    )}
+
+                    {o.diagnostics && (o.diagnostics.deficit_hours > 0
+                      || o.diagnostics.staff_count === 0
+                      || o.diagnostics.demand_slots === 0
+                      || o.diagnostics.slots_without_eligible_staff > 0) && (
+                      <div className="mb-3 rounded-lg bg-rose-50 border border-rose-100 px-2 py-1.5 text-[10px] text-rose-700">
+                        <div className="font-bold">{isZH ? '人手缺口診斷' : 'Deficit diagnostics'}</div>
+                        <div>
+                          {isZH ? '員工' : 'Staff'} {o.diagnostics.eligible_staff_count}/{o.diagnostics.staff_count}
+                          {' · '}{isZH ? '需求' : 'Demand'} {o.diagnostics.demand_headcount} ({o.diagnostics.demand_hours}h)
+                          {' · '}{isZH ? '上限容量' : 'Capacity'} {o.diagnostics.capacity_hours}h
+                          {o.diagnostics.deficit_hours > 0 && (
+                            <span className="font-bold"> · {isZH ? '短缺' : 'Short'} {o.diagnostics.deficit_hours}h</span>
+                          )}
+                        </div>
+                        {o.diagnostics.messages.slice(0, 2).map((message, i) => (
+                          <div key={i}>{message}</div>
+                        ))}
+                      </div>
+                    )}
+
                     {o.infeasible_reasons.length > 0 && (
                       <div className="text-[10px] text-rose-500 mb-3">
-                        {o.infeasible_reasons.slice(0, 2).join('; ')}
+                        {o.infeasible_reasons.slice(0, 3).join('; ')}
                       </div>
                     )}
 

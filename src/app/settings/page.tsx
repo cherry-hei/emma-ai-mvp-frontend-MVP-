@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { useLang } from '@/components/layout/LanguageContext'
 import { useAuth } from '@/components/layout/AuthContext'
 import { canRead } from '@/lib/permissions'
+import { ChangePasswordForm } from '@/components/account/ChangePasswordForm'
 
 /** Navigation only. Each destination keeps its API and server permission checks. */
 export default function SettingsPage() {
@@ -35,6 +36,17 @@ export default function SettingsPage() {
           <span className="mt-4 block text-sm font-semibold text-pink-600">{isZH ? '開啟設定' : 'Open settings'}</span>
         </Link>)}
       </div>
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <h2 className="text-lg font-semibold text-slate-900">{isZH ? '帳戶安全' : 'Account security'}</h2>
+        <p className="mb-4 mt-1 text-sm text-slate-500">
+          {user?.email
+            ? (isZH ? `登入帳戶：${user.email}` : `Signed in as ${user.email}`)
+            : (isZH ? '更改你自己的登入密碼。' : 'Change your own sign-in password.')}
+        </p>
+        <div className="max-w-md">
+          <ChangePasswordForm />
+        </div>
+      </section>
       <p className="text-sm leading-relaxed text-slate-500">{isZH ? '其他院舍設定尚未完成API接駁；不會顯示虛構院舍數值或將未保存的設定標示為已儲存。' : 'Other facility settings are not yet integrated. No sample facility values or false saved confirmation are shown.'}</p>
     </div>
   )

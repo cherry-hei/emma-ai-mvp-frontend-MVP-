@@ -910,9 +910,9 @@ def main() -> None:
     # ================= HOME A (28-day cycle) =================
     print("Seeding Home A ...")
     fa = ins("facilities", {
-        "code": "A", "name": "Care Home A (救世軍式)", "type": "RCHE",
+        "code": "A", "name": "救世軍", "type": "RCHE",
         "scheduling_cycle_days": 28, "capacity": 85,
-        "org_id": org("ORG_A", "Care Home A (救世軍式)"),
+        "org_id": org("ORG_A", "救世軍"),
     })
     east = ins("facility_units", {"facility_id": fa, "unit_type": "wing", "name": "East Wing", "code": "EW"})
     west = ins("facility_units", {"facility_id": fa, "unit_type": "wing", "name": "West Wing", "code": "WW"})

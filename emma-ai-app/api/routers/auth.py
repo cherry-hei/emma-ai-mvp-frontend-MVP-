@@ -4,11 +4,18 @@ on every call and swaps the refresh_token for a new session when the access toke
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 
 from api.deps import AuthCtx, api_error, get_ctx
 from emma_core.models import LoginRequest, Profile, SessionOut, SessionUser
-from emma_core.services.auth import get_profile, refresh_session, sign_in
+from emma_core.services.auth import (
+    CurrentPasswordError,
+    PasswordUpdateError,
+    change_password,
+    get_profile,
+    refresh_session,
+    sign_in,
+)
 
 router = APIRouter(tags=["auth"])
 
@@ -16,6 +23,16 @@ router = APIRouter(tags=["auth"])
 class RefreshRequest(BaseModel):
     refresh_token: str
 
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1)
+    new_password: str = Field(min_length=8, max_length=128)
+
+    @model_validator(mode="after")
+    def _must_differ(self):
+        if self.new_password == self.current_password:
+            raise ValueError("new password must differ from the current password")
+        return self
 
 def _session_out(session, prof: Profile) -> SessionOut:
     """Shape a Supabase session + resolved profile into the API's SessionOut."""
@@ -69,3 +86,26 @@ def refresh(body: RefreshRequest):
 @router.get("/auth/me", response_model=Profile)
 def me(ctx: AuthCtx = Depends(get_ctx)):
     return ctx.profile
+
+
+@router.post("/auth/change-password")
+def change_password_endpoint(body: ChangePasswordRequest,
+                             ctx: AuthCtx = Depends(get_ctx)):
+    """Change the signed-in user's own password (manager and staff alike).
+
+    Requires a valid bearer token AND the current password; the new password
+    is applied through Supabase Auth. Other sessions may need to sign in
+    again depending on the Supabase project's session settings.
+    """
+    email = ctx.profile.email
+    if not email:
+        raise api_error(422, "no_email",
+                        "No email is linked to this account; password cannot be changed here.")
+    try:
+        change_password(email, body.current_password, body.new_password)
+    except CurrentPasswordError as exc:
+        raise api_error(401, "current_password_incorrect",
+                        "Current password is incorrect.") from exc
+    except PasswordUpdateError as exc:
+        raise api_error(422, "password_rejected", str(exc)) from exc
+    return {"ok": True}

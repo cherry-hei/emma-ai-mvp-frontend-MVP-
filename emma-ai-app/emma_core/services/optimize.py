@@ -876,6 +876,8 @@ def _to_option(res, version_id) -> RosterOption:
             fairness_spread_minutes=res.kpi.fairness_spread_minutes,
         ),
         infeasible_reasons=list(res.infeasible_reasons),
+        diagnostics=res.diagnostics.as_dict() if res.diagnostics else None,
+        is_partial=bool(getattr(res, "is_partial", False)),
     )
 
 

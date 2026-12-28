@@ -22,6 +22,7 @@ from ..constants import PlanMode, SolveStatus
 from . import scoring
 from .inputs import PlanWeights, SolverInputs, SolverLimits
 from .model import apply_objective, build_model
+from .diagnostics import build_diagnostics
 from .results import SolverResult
 
 AXES = ("agency", "ot", "future_debt", "unmet", "fairness")
@@ -91,6 +92,7 @@ def _solve_with(inputs: SolverInputs, weights: PlanWeights,
         infeasible_reasons=tuple(v.message for v in violations),
         kpi=scoring.build_kpi(sm, solver, inputs),
         weights=asdict(weights),
+        diagnostics=build_diagnostics(inputs, sm.lock_errors),
     )
     return ParetoPoint(weights=weights, objectives=scoring.raw_objectives(sm, solver),
                        result=result)
@@ -160,14 +162,22 @@ def solve_pareto(inputs: SolverInputs, limits: SolverLimits | None = None, *,
 
     points = [p for p in (_solve_with(inputs, w, budget) for w in grid) if p]
     if not points:
-        reasons = ["Pareto sweep found no feasible roster within the time budget "
-                   "(check locked assignments, leave and staff max-hours)."]
-        return ([SolverResult(plan_mode=m, label=PARETO_LABELS[m],
-                              status=SolveStatus.INFEASIBLE, constraint_score=0,
-                              hard_violation_count=0, soft_penalty_total=0,
-                              infeasible_reasons=tuple(reasons))
-                 for m in (PlanMode.A, PlanMode.B, PlanMode.C)],
-                {"evaluated": len(grid), "frontier": []})
+        # No strict-feasible point: fall back to the A/B/C elastic partial
+        # rosters (with deficit diagnostics) instead of empty infeasible
+        # options. Imported here to keep module load order simple.
+        from dataclasses import replace
+
+        from .solve import solve_plan
+
+        results = [
+            replace(
+                solve_plan(inputs, mode, limits),
+                label=PARETO_LABELS[mode],
+            )
+            for mode in (PlanMode.A, PlanMode.B, PlanMode.C)
+        ]
+        return results, {"evaluated": len(grid), "frontier": [],
+                         "elastic_fallback": True}
 
     frontier = non_dominated(points)
     chosen = select_representatives(frontier)
@@ -185,6 +195,7 @@ def solve_pareto(inputs: SolverInputs, limits: SolverLimits | None = None, *,
             soft_penalty_total=r.soft_penalty_total,
             assignments=r.assignments, violations=r.violations,
             infeasible_reasons=r.infeasible_reasons, kpi=r.kpi,
+            diagnostics=r.diagnostics, is_partial=r.is_partial,
             weights={**(r.weights or {}), "selection": mode.value,
                      "objectives": point.objectives},
         ))
