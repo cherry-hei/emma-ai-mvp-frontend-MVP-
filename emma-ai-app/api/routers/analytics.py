@@ -119,3 +119,27 @@ def staffing_ratio_compliance(period_id: str | None = Query(default=None),
 def staff_ai_analysis(staff_id: str,
                       ctx: AuthCtx = Depends(require_read(Feature.STAFF_PORTFOLIO))):
     return insight_svc.staff_analysis(ctx.client, ctx.facility_id, staff_id)
+
+# ── staffing tension / what-if / annual duty fairness ─────────────────────
+from emma_core.services import tension as tension_svc
+from pydantic import BaseModel as _BM
+class WhatIfBody(_BM):
+    headcount_change: int = 0
+    agency_rate_per_shift: float = 0
+    days: int = 42
+
+@router.get("/analytics/tension-forecast")
+def tension_forecast(days: int = Query(default=42, ge=1, le=366),
+                     ctx: AuthCtx = Depends(require_read(Feature.DASHBOARD))):
+    return tension_svc.forecast_for_facility(ctx.client, ctx.facility_id, days=days)
+
+@router.post("/analytics/what-if")
+def what_if(body: WhatIfBody, ctx: AuthCtx = Depends(require_read(Feature.DASHBOARD))):
+    fc = tension_svc.forecast_for_facility(ctx.client, ctx.facility_id, days=body.days)
+    return tension_svc.what_if(forecast=fc, headcount_change=body.headcount_change,
+                               agency_rate_per_shift=body.agency_rate_per_shift)
+
+@router.get("/analytics/annual-duty-fairness")
+def annual_duty_fairness(max_spread: int = Query(default=5, ge=0),
+                         ctx: AuthCtx = Depends(require_read(Feature.KPI))):
+    return tension_svc.annual_fairness_for_facility(ctx.client, ctx.facility_id, max_spread=max_spread)

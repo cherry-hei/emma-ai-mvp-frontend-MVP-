@@ -200,6 +200,11 @@ class SolverInputs:
     source_revision: str | None = None
     cell_locks: tuple[tuple[str, Date, str | None], ...] = ()
     input_revision: tuple = ()
+    # Annual duty fairness: (staff_id, duty, count_last_12m); spread <= max_duty_spread
+    history_duty_counts: tuple[tuple[str,str,int], ...] = ()
+    max_duty_spread: int = 5
+    duty_spread_hard: bool = False
+    weekend_night_fairness: bool = True
 
     @property
     def period_days(self) -> int:
