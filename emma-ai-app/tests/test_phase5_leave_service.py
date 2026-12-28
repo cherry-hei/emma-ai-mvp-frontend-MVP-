@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from emma_core.models import LeaveDecisionRequest, LeaveRequestCreate
-from emma_core.services import leave
+from emma_core.services import leave, validation
 
 
 class FixedDate(date):
@@ -29,6 +29,18 @@ class PostCutoffFixedDate(date):
     def today(cls):
         return cls(2026, 8, 9)
 
+
+
+def _pin_today(monkeypatch, cls):
+    """Pin 'today' everywhere production reads it.
+
+    Production now uses hk_today() (Asia/Hong_Kong) in leave and
+    validation instead of Date.today(); mocking only leave.Date left
+    submitted_on at the real date and broke these tests.
+    """
+    monkeypatch.setattr(leave, "Date", cls)
+    monkeypatch.setattr(leave, "hk_today", cls.today)
+    monkeypatch.setattr(validation, "hk_today", cls.today)
 
 class FakeQuery:
     def __init__(self, client, table: str):
@@ -154,7 +166,7 @@ def _rows(*, facility_code: str = "A", active_hca_count: int = 1):
 
 
 def test_create_persists_priority_and_policy_evidence(monkeypatch):
-    monkeypatch.setattr(leave, "Date", FixedDate)
+    _pin_today(monkeypatch, FixedDate)
     client = FakeClient(_rows(), now="2026-07-01T09:00:00Z")
 
     row = leave.create_request(
@@ -178,7 +190,7 @@ def test_create_persists_priority_and_policy_evidence(monkeypatch):
 
 
 def test_home_b_five_day_holiday_pool_quota_blocks_approval(monkeypatch):
-    monkeypatch.setattr(leave, "Date", FixedDate)
+    _pin_today(monkeypatch, FixedDate)
     client = FakeClient(
         _rows(facility_code="B", active_hca_count=5),
         now="2026-07-01T09:00:00Z",
@@ -210,7 +222,7 @@ def test_home_b_five_day_holiday_pool_quota_blocks_approval(monkeypatch):
 
 
 def test_home_b_six_day_holiday_pool_allows_three_requests(monkeypatch):
-    monkeypatch.setattr(leave, "Date", FixedDate)
+    _pin_today(monkeypatch, FixedDate)
     rows = _rows(facility_code="B")
     rows["calendar_days"] = [
         {
@@ -240,7 +252,7 @@ def test_home_b_six_day_holiday_pool_allows_three_requests(monkeypatch):
 
 
 def test_approval_rechecks_current_leave_balance(monkeypatch):
-    monkeypatch.setattr(leave, "Date", FixedDate)
+    _pin_today(monkeypatch, FixedDate)
     rows = _rows()
     rows["leave_balances"] = [{
         "id": "balance-1",
@@ -277,7 +289,7 @@ def test_approval_rechecks_current_leave_balance(monkeypatch):
 
 
 def test_consecutive_cl_is_not_confused_with_combined_balance_cap(monkeypatch):
-    monkeypatch.setattr(leave, "Date", FixedDate)
+    _pin_today(monkeypatch, FixedDate)
     client = FakeClient(_rows(), now="2026-07-01T09:00:00Z")
     row = leave.create_request(
         client,
@@ -300,7 +312,7 @@ def test_consecutive_cl_is_not_confused_with_combined_balance_cap(monkeypatch):
 
 
 def test_high_demand_same_rank_conflict_blocks_approval(monkeypatch):
-    monkeypatch.setattr(leave, "Date", FixedDate)
+    _pin_today(monkeypatch, FixedDate)
     rows = _rows(active_hca_count=2)
     rows["calendar_days"] = [{
         "facility_id": None,
@@ -347,7 +359,7 @@ def test_high_demand_same_rank_conflict_blocks_approval(monkeypatch):
 
 
 def test_effective_soft_leave_policy_controls_cutoff(monkeypatch):
-    monkeypatch.setattr(leave, "Date", LateFixedDate)
+    _pin_today(monkeypatch, LateFixedDate)
     rows = _rows()
     rows["rule_definitions"] = [{
         "id": "soft-leave-policy",
@@ -383,7 +395,7 @@ def test_effective_soft_leave_policy_controls_cutoff(monkeypatch):
 
 
 def test_cross_period_leave_is_funded_by_each_period(monkeypatch):
-    monkeypatch.setattr(leave, "Date", FixedDate)
+    _pin_today(monkeypatch, FixedDate)
     rows = _rows()
     rows["roster_periods"].append({
         "id": "period-2",
@@ -437,7 +449,7 @@ def test_cross_period_leave_is_funded_by_each_period(monkeypatch):
 
 
 def test_cross_period_leave_rejects_a_missing_period_balance(monkeypatch):
-    monkeypatch.setattr(leave, "Date", FixedDate)
+    _pin_today(monkeypatch, FixedDate)
     rows = _rows()
     rows["roster_periods"].append({
         "id": "period-2",
@@ -472,7 +484,7 @@ def test_cross_period_leave_rejects_a_missing_period_balance(monkeypatch):
 
 
 def test_leave_policy_is_frozen_at_roster_period_start(monkeypatch):
-    monkeypatch.setattr(leave, "Date", PostCutoffFixedDate)
+    _pin_today(monkeypatch, PostCutoffFixedDate)
     rows = _rows()
     rows["rule_definitions"] = [
         {
@@ -515,7 +527,7 @@ def test_leave_policy_is_frozen_at_roster_period_start(monkeypatch):
 
 
 def test_manager_can_record_audited_high_demand_ballot_override(monkeypatch):
-    monkeypatch.setattr(leave, "Date", FixedDate)
+    _pin_today(monkeypatch, FixedDate)
     rows = _rows()
     rows["calendar_days"] = [{
         "facility_id": None,
@@ -576,7 +588,7 @@ def test_leave_request_shape_cannot_flip_leave_and_duty_semantics():
 
 
 def test_positive_duty_does_not_block_same_rank_peak_leave(monkeypatch):
-    monkeypatch.setattr(leave, "Date", FixedDate)
+    _pin_today(monkeypatch, FixedDate)
     rows = _rows(active_hca_count=2)
     rows["calendar_days"] = [{
         "facility_id": None,
@@ -613,7 +625,7 @@ def test_positive_duty_does_not_block_same_rank_peak_leave(monkeypatch):
 
 
 def test_locked_night_blocks_duty_request_but_allows_true_swap(monkeypatch):
-    monkeypatch.setattr(leave, "Date", FixedDate)
+    _pin_today(monkeypatch, FixedDate)
     rows = _rows()
     rows["shift_assignments"] = [{
         "facility_id": "facility-1",

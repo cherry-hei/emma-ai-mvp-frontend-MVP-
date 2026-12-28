@@ -13,6 +13,7 @@ from api.routers import roster as roster_router
 from emma_core.config import settings
 from emma_core.models import CellWriteRequest, Profile
 from emma_core.services import me as me_svc
+from emma_core.services._common import hk_today
 
 
 # ── CORS ────────────────────────────────────────────────────────────────────
@@ -156,9 +157,9 @@ def test_end_wins_over_days(roster_window):
 
 
 def test_end_alone_anchors_on_today(roster_window):
-    out = roster_window(end=Date.today() + timedelta(days=2))
+    out = roster_window(end=hk_today() + timedelta(days=2))
 
-    assert out["start"] == Date.today().isoformat()
+    assert out["start"] == hk_today().isoformat()
     assert len(out["days"]) == 3
 
 
@@ -176,7 +177,7 @@ def test_end_before_start_is_rejected(roster_window):
 def test_stale_period_does_not_drag_window_into_the_past(roster_window, monkeypatch):
     # resolve_period falls back to the newest period even after it ended;
     # the window must stay anchored on today, not slide into that cycle.
-    today = Date.today()
+    today = hk_today()
     monkeypatch.setattr(me_svc, "resolve_period", lambda *a, **k: {
         "period_start": (today - timedelta(days=60)).isoformat(),
         "period_end": (today - timedelta(days=30)).isoformat()})
@@ -189,7 +190,7 @@ def test_days_still_works(roster_window):
     out = roster_window(days=7)
 
     assert len(out["days"]) == 7
-    assert out["start"] == Date.today().isoformat()
+    assert out["start"] == hk_today().isoformat()
 
 
 # ── audit ───────────────────────────────────────────────────────────────────
