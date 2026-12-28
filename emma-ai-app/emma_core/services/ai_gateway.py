@@ -135,21 +135,111 @@ class VertexProvider:
             raise ProviderError(f"vertex returned no text: {str(payload)[:200]}")
 
 
+class _BedrockCallError(ProviderError):
+    """A Bedrock failure plus whether the fallback model may be tried."""
+
+    def __init__(self, message: str, *, fallback_eligible: bool = False):
+        super().__init__(message)
+        self.fallback_eligible = fallback_eligible
+
+
+def _fallback_eligible(exc: Exception) -> bool:
+    """Timeout, 5xx and ValidationException only.
+
+    Auth/permission and other 4xx failures would fail identically on the
+    fallback model, so they surface immediately instead of masking the cause.
+    """
+    name = type(exc).__name__
+    if "Timeout" in name or "timed out" in str(exc).lower():
+        return True
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        code = (response.get("Error") or {}).get("Code") or ""
+        status = (response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+        if code == "ValidationException":
+            return True
+        if isinstance(status, int) and status >= 500:
+            return True
+        if code in {"InternalServerException", "ServiceUnavailableException",
+                    "ModelTimeoutException"}:
+            return True
+    return name in {"ReadTimeoutError", "ConnectTimeoutError", "ModelTimeoutException"}
+
+
+def _kimi_text(message: dict) -> str:
+    """Kimi text, tolerating content / text / reasoningContent block shapes."""
+    content = message.get("content")
+    if isinstance(content, str) and content.strip():
+        return content
+    texts, reasoning = [], []
+    blocks = content if isinstance(content, list) else []
+    for block in blocks:
+        if isinstance(block, str):
+            texts.append(block)
+        elif isinstance(block, dict):
+            if block.get("text"):
+                texts.append(str(block["text"]))
+            for key in ("reasoningContent", "reasoning_content"):
+                value = block.get(key)
+                if isinstance(value, dict):
+                    value = value.get("text") or value.get("reasoningText", {}).get("text") if isinstance(value.get("reasoningText"), dict) else value.get("text")
+                if value:
+                    reasoning.append(str(value))
+    if message.get("text"):
+        texts.append(str(message["text"]))
+    for key in ("reasoningContent", "reasoning_content"):
+        value = message.get(key)
+        if isinstance(value, dict):
+            nested = value.get("reasoningText")
+            value = nested.get("text") if isinstance(nested, dict) else value.get("text")
+        if value:
+            reasoning.append(str(value))
+    # Reasoning is not the answer; only use it when no text block exists,
+    # which is how Kimi sometimes returns a short completed reply.
+    return "".join(texts).strip() or "".join(reasoning).strip()
+
+
 class BedrockProvider:
-    """One configured Bedrock model, authenticated by the AWS credential chain."""
+    """Primary Bedrock model with an optional fallback model.
+
+    Authenticated by the AWS credential chain. The fallback (Kimi by
+    default) is tried once when the primary times out, returns 5xx, or
+    raises ValidationException.
+    """
 
     name = "bedrock"
     is_model = True
 
-    def __init__(self, *, region: str = "", model: str = "", client=None):
+    def __init__(self, *, region: str = "", model: str = "",
+                 fallback_model: str | None = None, client=None):
         self.region = region or settings.bedrock_region
         self.model = model or settings.bedrock_model_id
+        self.fallback_model = (settings.bedrock_fallback_model_id
+                               if fallback_model is None else fallback_model)
         self._client = client
         self.last_metrics: dict = {}
 
     def complete(self, *, system: str, prompt: str, max_tokens: int) -> str:
         if not self.region or not self.model:
             raise NotConfigured("BEDROCK_REGION and BEDROCK_MODEL_ID are required")
+        try:
+            return self._complete_model(self.model, system=system, prompt=prompt,
+                                        max_tokens=max_tokens)
+        except _BedrockCallError as exc:
+            fallback = (self.fallback_model or "").strip()
+            if (not exc.fallback_eligible or not fallback or fallback == self.model
+                    or "moonshotai.kimi" in self.model):
+                raise
+            primary_error = str(exc)
+            answer = self._complete_model(fallback, system=system, prompt=prompt,
+                                          max_tokens=max_tokens)
+            self.last_metrics = {**self.last_metrics, "fallback_used": True,
+                                 "primary_model_id": self.model,
+                                 "primary_error": primary_error}
+            return answer
+
+    def _complete_model(self, model: str, *, system: str, prompt: str,
+                        max_tokens: int) -> str:
         if not self._client:
             import boto3
             from botocore.config import Config
@@ -160,12 +250,16 @@ class BedrockProvider:
             )
         started = time.monotonic()
         self.last_metrics = {}
-        kimi = "moonshotai.kimi-k3" in self.model
+        kimi = "moonshotai.kimi-k3" in model
+        if kimi:
+            # Kimi spends tokens reasoning first; below 800 it can
+            # return reasoningContent with no answer text.
+            max_tokens = max(max_tokens, 800)
         try:
             if kimi:
                 # These short explanations do not need Kimi's default reasoning.
                 raw = self._client.invoke_model(
-                    modelId=self.model, contentType="application/json", accept="application/json",
+                    modelId=model, contentType="application/json", accept="application/json",
                     body=json.dumps({
                         "messages": [{"role": "system", "content": system},
                                      {"role": "user", "content": prompt}],
@@ -183,7 +277,7 @@ class BedrockProvider:
                 if message.get("refusal"):
                     stop = "content_filtered"
                 reply = {
-                    "output": {"message": {"content": [{"text": message.get("content") or ""}]}},
+                    "output": {"message": {"content": [{"text": _kimi_text(message)}]}},
                     "stopReason": stop, "ResponseMetadata": raw.get("ResponseMetadata", {}),
                     "usage": {"inputTokens": usage.get("prompt_tokens"),
                               "outputTokens": usage.get("completion_tokens"),
@@ -192,7 +286,7 @@ class BedrockProvider:
                 }
             else:
                 reply = self._client.converse(
-                    modelId=self.model,
+                    modelId=model,
                     system=[{"text": system}],
                     messages=[{"role": "user", "content": [{"text": prompt}]}],
                     inferenceConfig={"maxTokens": max_tokens, "temperature": 0},
@@ -203,10 +297,11 @@ class BedrockProvider:
             response = getattr(exc, "response", None)
             if isinstance(response, dict):
                 reason = (response.get("Error") or {}).get("Code") or reason
-            raise ProviderError(f"Bedrock request failed ({reason})") from None
+            raise _BedrockCallError(f"Bedrock request failed ({reason})",
+                                    fallback_eligible=_fallback_eligible(exc)) from None
         usage = reply.get("usage") or {}
         self.last_metrics = {
-            "model_id": self.model, "region": self.region,
+            "model_id": model, "region": self.region,
             "request_id": (reply.get("ResponseMetadata") or {}).get("RequestId"),
             "input_tokens": usage.get("inputTokens"), "output_tokens": usage.get("outputTokens"),
             "latency_ms": round((time.monotonic() - started) * 1000),
@@ -216,11 +311,13 @@ class BedrockProvider:
             "cache_write_input_tokens": usage.get("cacheWriteInputTokens", 0),
         }
         if reply.get("stopReason") in {"guardrail_intervened", "content_filtered", "max_tokens", "incomplete"}:
-            raise ProviderError("Bedrock response was blocked or incomplete")
+            raise _BedrockCallError("Bedrock response was blocked or incomplete",
+                                    fallback_eligible=reply.get("stopReason") in {"max_tokens", "incomplete"})
         blocks = ((reply.get("output") or {}).get("message") or {}).get("content") or []
-        answer = "".join(block.get("text", "") for block in blocks)
+        answer = _kimi_text({"content": blocks}) if kimi else "".join(
+            block.get("text", "") for block in blocks if isinstance(block, dict))
         if not answer.strip():
-            raise ProviderError("Bedrock returned no text")
+            raise _BedrockCallError("Bedrock returned no text", fallback_eligible=True)
         return answer
 
 

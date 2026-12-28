@@ -83,7 +83,7 @@ def test_kimi_uses_bounded_non_reasoning_requests_and_rejects_incomplete_output(
     )
     assert runtime.request["modelId"] == model
     request = json.loads(runtime.request["body"])
-    assert request["max_tokens"] == 400
+    assert request["max_tokens"] == 800  # Kimi floor, gateway asked for 400
     assert request["reasoning_effort"] == "none"
     assert "temperature" not in request
     assert result.from_model == (finish == "stop")
@@ -135,3 +135,93 @@ def test_kimi_roster_check_sends_only_totals_and_preserves_the_verdict(monkeypat
     prompt = json.loads(calls[0][1]["content"])
     assert prompt["verdict"] == "not_compliant"
     assert prompt["evidence"] == {"hard_count": 90, "soft_count": 0}
+
+
+class _FallbackRuntime:
+    """Grok converse fails as configured; Kimi invoke_model answers."""
+
+    def __init__(self, primary_error, kimi_message=None):
+        self.primary_error = primary_error
+        self.kimi_message = kimi_message or {"content": '{"answer":"kimi"}'}
+        self.converse_calls = []
+        self.invoke_calls = []
+
+    def converse(self, **kwargs):
+        self.converse_calls.append(kwargs)
+        raise self.primary_error
+
+    def invoke_model(self, **kwargs):
+        self.invoke_calls.append(kwargs)
+        return {
+            "body": io.BytesIO(json.dumps({
+                "choices": [{"finish_reason": "stop", "message": self.kimi_message}],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 20},
+            }).encode()),
+            "ResponseMetadata": {"RequestId": "synthetic-fallback-request"},
+        }
+
+
+def _client_error(code, status):
+    return ClientError(
+        {"Error": {"Code": code, "Message": "sensitive provider detail"},
+         "ResponseMetadata": {"HTTPStatusCode": status}}, "Converse")
+
+
+@pytest.mark.parametrize("error", [
+    _client_error("ValidationException", 400),
+    _client_error("InternalServerException", 500),
+    _client_error("ServiceUnavailableException", 503),
+    TimeoutError("read timed out"),
+])
+def test_primary_failure_falls_back_to_kimi_with_safe_params(error):
+    runtime = _FallbackRuntime(error)
+    provider = ai_gateway.BedrockProvider(region="ap-southeast-1", client=runtime)
+    result = ai_gateway.Gateway([provider], attempts=1, max_tokens=400).complete(
+        system="Use only evidence", prompt="STAFF_1 eligible=true")
+    assert result.from_model and not result.degraded
+    assert json.loads(result.text) == {"answer": "kimi"}
+    assert len(runtime.converse_calls) == 1
+    assert runtime.converse_calls[0]["modelId"] == "global.xai.grok-4.7"
+    assert len(runtime.invoke_calls) == 1
+    assert runtime.invoke_calls[0]["modelId"] == "global.moonshotai.kimi-k3.1"
+    request = json.loads(runtime.invoke_calls[0]["body"])
+    assert "temperature" not in request
+    assert request["max_tokens"] >= 800
+    assert result.metrics["fallback_used"] is True
+    assert result.metrics["primary_model_id"] == "global.xai.grok-4.7"
+    assert result.metrics["model_id"] == "global.moonshotai.kimi-k3.1"
+    assert "sensitive provider detail" not in str(result.metrics)
+
+
+@pytest.mark.parametrize("message", [
+    {"content": [{"reasoningContent": {"reasoningText": {"text": "thinking"}},
+                  "text": '{"answer":"blocks"}'}]},
+    {"reasoningContent": {"text": '{"answer":"reasoning-only"}'}},
+    {"content": [], "reasoning_content": '{"answer":"snake"}'},
+])
+def test_kimi_fallback_parses_reasoning_and_text_shapes(message):
+    runtime = _FallbackRuntime(_client_error("ValidationException", 400), message)
+    provider = ai_gateway.BedrockProvider(region="ap-southeast-1", client=runtime)
+    text = provider.complete(system="s", prompt="STAFF_1 eligible=true", max_tokens=400)
+    assert json.loads(text)["answer"] in {"blocks", "reasoning-only", "snake"}
+
+
+def test_auth_failure_does_not_fall_back():
+    runtime = _FallbackRuntime(_client_error("AccessDeniedException", 403))
+    provider = ai_gateway.BedrockProvider(region="ap-southeast-1", client=runtime)
+    result = ai_gateway.Gateway(
+        [provider, ai_gateway.OfflineProvider()], attempts=1).complete(
+        system="s", prompt="STAFF_1 eligible=true")
+    assert runtime.invoke_calls == []
+    assert result.provider == "offline" and result.degraded
+    assert "AccessDeniedException" in result.failures[0]
+
+
+def test_fallback_can_be_disabled_and_defaults_to_kimi(monkeypatch):
+    assert ai_gateway.settings.bedrock_fallback_model_id == "global.moonshotai.kimi-k3.1"
+    runtime = _FallbackRuntime(_client_error("InternalServerException", 500))
+    provider = ai_gateway.BedrockProvider(
+        region="ap-southeast-1", fallback_model="", client=runtime)
+    with pytest.raises(ai_gateway.ProviderError):
+        provider.complete(system="s", prompt="STAFF_1 eligible=true", max_tokens=400)
+    assert runtime.invoke_calls == []
