@@ -11,6 +11,7 @@ from emma_core.models import (
     CertificateOut,
     CertificateUpsert,
     StaffCreate,
+    StaffInvite,
     StaffDetail,
     StaffOut,
     StaffUpdate,
@@ -18,6 +19,8 @@ from emma_core.models import (
 from emma_core.permissions import Feature
 from emma_core.services import certificates as cert_svc
 from emma_core.services import staff as svc
+from emma_core.db import get_service_client
+from emma_core.services import invites as invite_svc
 
 router = APIRouter(tags=["staff"])
 
@@ -55,6 +58,22 @@ def create_staff(body: StaffCreate,
     return svc.create_staff(ctx.client, ctx.facility_id, body.model_dump(),
                             actor_profile_id=ctx.profile_id,
                             actor_email=ctx.profile.email)
+
+
+@router.post("/staff/invite", status_code=201)
+def invite_staff(body: StaffInvite,
+                 ctx: AuthCtx = Depends(require_write(Feature.STAFF_PROFILE_WRITE))):
+    """Create a login account in caller's facility. Temp password returned once."""
+    _check_rank(ctx, body.rank)
+    try:
+        return invite_svc.invite_staff(
+            get_service_client(), facility_id=ctx.facility_id,
+            org_id=ctx.org_id or None,
+            caller_role=ctx.role.value if ctx.role else None,
+            payload=body.model_dump(mode="json"),
+            actor_profile_id=ctx.profile_id, actor_email=ctx.profile.email)
+    except invite_svc.InviteError as exc:
+        raise api_error(exc.status, exc.code, str(exc)) from exc
 
 
 @router.patch("/staff/{staff_id}")

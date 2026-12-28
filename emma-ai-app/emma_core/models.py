@@ -643,6 +643,17 @@ class StaffCreate(BaseModel):
         return self
 
 
+class StaffInvite(BaseModel):
+    """Invite a staff login. facility comes from caller, never body."""
+    model_config = ConfigDict(extra="forbid")
+    email: str = Field(min_length=3, max_length=200, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    name: str = Field(min_length=1, max_length=200)
+    name_en: str | None = Field(default=None, max_length=200)
+    rank: Rank
+    employment_type: EmploymentType = EmploymentType.LOCAL_FT if hasattr(EmploymentType,'LOCAL_FT') else "local_ft"  # type: ignore
+    role: str = Field(default="staff", pattern="^(staff|admin|scheduler|superintendent)$")
+    staff_id: str | None = None
+
 class StaffUpdate(BaseModel):
     """Every field optional - a PATCH that omits a field leaves it alone.
     `rank` and `employment_type` are included because both are correctable data
