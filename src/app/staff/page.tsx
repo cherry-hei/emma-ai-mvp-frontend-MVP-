@@ -7,6 +7,7 @@ import { useAuth } from '@/components/layout/AuthContext'
 import { useLang } from '@/components/layout/LanguageContext'
 import { canWrite } from '@/lib/permissions'
 import { AddStaffModal } from '@/components/staff/AddStaffModal'
+import { InviteStaffModal } from '@/components/staff/InviteStaffModal'
 import {
   knownStatusLabel,
   matchesStaffDirectoryFilter,
@@ -326,6 +327,7 @@ export default function StaffPage() {
   const [roleCode, setRoleCode] = useState('ALL')
   const [selected, setSelected] = useState<ApiStaff | null>(null)
   const [addOpen, setAddOpen] = useState(false)
+  const [inviteOpen, setInviteOpen] = useState(false)
   const [notice, setNotice] = useState('')
   const requestSequence = useRef(0)
   const canWriteStaff = canWrite(user?.role, 'staff.profile_write')
@@ -376,6 +378,7 @@ export default function StaffPage() {
       <div className="flex flex-wrap items-center gap-2 emma-reflow-wrap">
         {notice && <p role="status" className="max-w-full break-words text-xs font-semibold text-emerald-700 emma-reflow-text">{notice}</p>}
         <button type="button" onClick={() => void reloadStaff()} className="rounded-xl border border-pink-200 bg-white px-4 py-2.5 text-sm font-semibold text-pink-700 transition-colors hover:bg-pink-50">{copy.refresh}</button>
+        {canWriteStaff && <button type="button" onClick={() => setInviteOpen(true)} className="rounded-xl border border-pink-200 bg-white px-4 py-2.5 text-sm font-semibold text-pink-700">{isZH ? '邀請開戶' : 'Invite account'}</button>}
         {canWriteStaff && <button type="button" onClick={() => setAddOpen(true)} className="rounded-xl px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:brightness-95" style={{ background: PINK }}>{copy.add}</button>}
       </div>
     </header>
@@ -398,6 +401,7 @@ export default function StaffPage() {
     </div>}
 
     {selectedCurrentRow && <StaffProfilePanel key={selectedCurrentRow.id} staff={selectedCurrentRow} onClose={() => setSelected(null)} />}
+    {inviteOpen && <InviteStaffModal isZH={isZH} onClose={() => setInviteOpen(false)} onInvited={() => void reloadStaff()} />}
     {addOpen && <AddStaffModal isZH={isZH} onClose={() => setAddOpen(false)} onCreated={(name) => {
       setAddOpen(false)
       setNotice(isZH ? `已新增 ${name}` : `${name} added`)

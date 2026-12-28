@@ -316,6 +316,11 @@ export const api = {
   // PATCH semantics: only the keys sent are touched, so a capability toggle does
   // not have to round-trip the whole profile and cannot clobber a field another
   // editor changed meanwhile. The API rejects an empty body.
+  inviteStaff: (body: { email: string; name: string; rank: string; role: string }) =>
+    apiFetch<{ email: string; role: string; staff_id: string; temporary_password: string }>('/staff/invite', {
+      method: 'POST', body: JSON.stringify(body),
+    }),
+
   updateStaff: (id: string, patch: {
     name?: string; name_en?: string; rank?: string; employment_type?: string
     primary_unit_id?: string | null; contracted_hours?: number
