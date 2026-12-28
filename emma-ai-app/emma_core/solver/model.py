@@ -790,8 +790,47 @@ def _build_penalties(model, inputs, dates, total_demand_minutes, x, agency, ot, 
         p_fairness = lmax - lmin
     else:
         p_fairness = 0
-    ub_fairness = max(1, max(load_upper_bounds, default=total_demand_minutes))
+    ub_fairness = max(1, max(load_upper_bounds, default=total_demand_minutes)) + NOMINAL_SHIFT_MIN*500
 
+    # Weekend/night fairness + annual duty spread (<=5 per duty+rank)
+    extra_fairness = 0
+    if getattr(inputs, "weekend_night_fairness", True) and len(inputs.staff) >= 2:
+        for label, pred in (("weekend", lambda sl: sl.date.weekday() >= 5),
+                            ("night", lambda sl: sl.shift_type.upper() in inputs.night_shift_types or sl.shift_type.upper() in {"N","AN"})):
+            counts=[]
+            for s in inputs.staff:
+                terms=[x[(s.id,sl.id)] for sl in inputs.demand if pred(sl) and (s.id,sl.id) in x]
+                if terms:
+                    v=model.NewIntVar(0,len(terms),f"{label}_{s.id}"); model.Add(v==sum(terms)); counts.append(v)
+            if len(counts)>=2:
+                mx=model.NewIntVar(0,60,f"{label}_max"); mn=model.NewIntVar(0,60,f"{label}_min")
+                model.AddMaxEquality(mx,counts); model.AddMinEquality(mn,counts)
+                extra_fairness += NOMINAL_SHIFT_MIN*(mx-mn)
+    hist={}
+    for sid,duty,cnt in getattr(inputs,"history_duty_counts",()):
+        hist[(sid,duty.upper())]=cnt
+    if hist:
+        from collections import defaultdict as _dd
+        by=_dd(list)
+        for s in inputs.staff: by[s.rank].append(s)
+        duties={d for _,d in hist}
+        for duty in duties:
+            for rank,members in by.items():
+                vals=[]
+                for s in members:
+                    terms=[x[(s.id,sl.id)] for sl in inputs.demand if sl.shift_type.upper()==duty and (s.id,sl.id) in x]
+                    v=model.NewIntVar(0,400,f"annual_{duty}_{s.id}")
+                    model.Add(v==hist.get((s.id,duty),0)+sum(terms)); vals.append(v)
+                if len(vals)>=2:
+                    mx=model.NewIntVar(0,400,f"annual_{duty}_{rank}_max"); mn=model.NewIntVar(0,400,f"annual_{duty}_{rank}_min")
+                    model.AddMaxEquality(mx,vals); model.AddMinEquality(mn,vals)
+                    if getattr(inputs,"duty_spread_hard",False):
+                        model.Add(mx-mn <= inputs.max_duty_spread)
+                    else:
+                        excess=model.NewIntVar(0,400,f"annual_{duty}_{rank}_excess")
+                        model.Add(excess >= (mx-mn)-inputs.max_duty_spread)
+                        extra_fairness += NOMINAL_SHIFT_MIN*excess
+    p_fairness = p_fairness + extra_fairness
     penalties = {"agency": p_agency, "ot": p_ot, "future_debt": p_future_debt,
                  "unmet": p_unmet, "fairness": p_fairness}
     soft_ub = {"agency": max(1, ub_agency), "ot": max(1, ub_ot),
