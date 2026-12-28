@@ -502,6 +502,50 @@ def open_incident(client, facility_id: str, *, staff_id: str, incident_type: str
         )
         if not leave:
             raise ValueError("leave request does not belong to this staff member")
+    elif incident_type in {"SL", "DSL", "urgent", "late"}:
+        # Sick leave lives in two queues: Alert (this incident, for cover) and
+        # Approval (leave_requests, for the decision). Staff submissions create
+        # the leave row first and pass its id in; a manager logging the absence
+        # here used to create only the incident, so Approval showed nothing.
+        # Link an existing matching request instead of duplicating it, else
+        # create the pending sick request the Approval Centre reads.
+        existing = (
+            client.table("leave_requests")
+            .select("id")
+            .eq("facility_id", facility_id)
+            .eq("staff_id", staff_id)
+            .eq("leave_type", incident_type)
+            .in_("status", ["pending", "reviewed", "approved"])
+            .lte("date_start", str(on_date))
+            .gte("date_end", str(on_date))
+            .execute()
+            .data
+        )
+        if existing:
+            leave_request_id = existing[0]["id"]
+        else:
+            leave_request_id = client.table("leave_requests").insert({
+                "facility_id": facility_id, "staff_id": staff_id,
+                "category": "sick", "leave_type": incident_type,
+                "date_start": str(on_date), "date_end": str(on_date),
+                "reason": reason, "status": "pending",
+            }).execute().data[0]["id"]
+
+    if leave_request_id:
+        # One open incident per leave request: re-logging the same absence
+        # (manager after staff, or a double submit) returns the existing
+        # Alert record instead of a duplicate cover queue.
+        open_rows = (
+            client.table("sl_incidents")
+            .select("*")
+            .eq("facility_id", facility_id)
+            .eq("leave_request_id", leave_request_id)
+            .in_("replacement_status", ["open", "notified"])
+            .execute()
+            .data
+        )
+        if open_rows:
+            return open_rows[0]
 
     # SQL: insert into sl_incidents
     #        (facility_id, staff_id, shift_id, leave_request_id, incident_type,
