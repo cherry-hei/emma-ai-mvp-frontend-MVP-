@@ -73,6 +73,7 @@ class Settings(BaseSettings):
     bedrock_enabled: bool = False
     bedrock_region: str = ""
     bedrock_model_id: str = "global.xai.grok-4.7"
+    bedrock_fallback_model_id: str = "global.moonshotai.kimi-k3.1"
     bedrock_timeout_seconds: int = 30
     ai_synthetic_facility_ids: str = ""
     naac_workbook_template: str = ""
