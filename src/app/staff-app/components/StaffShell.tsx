@@ -48,7 +48,8 @@ export default function StaffShell() {
     const onMessage = (event: MessageEvent) => {
       if (event.data?.type !== 'emma:notification-click') return
       const relatedType = event.data.data?.related_type
-      if (relatedType === 'task_assignment') setActiveTab('tasks')
+      if (relatedType === 'replacement_offer') setActiveTab('home')
+      else if (relatedType === 'task_assignment') setActiveTab('tasks')
       else if (relatedType === 'leave_request' || relatedType === 'roster_version') setActiveTab('shift')
       reload()
     }

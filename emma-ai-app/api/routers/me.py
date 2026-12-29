@@ -22,7 +22,9 @@ from emma_core.models import (
 from emma_core.services import attendance as att
 from emma_core.services import certificates as cert_svc
 from emma_core.services import me as svc
+from emma_core.services import leave_balance as balance_svc
 from emma_core.services import notifications as notify
+from emma_core.services import push as push_svc
 from emma_core.services import replacement_offers as offers
 from emma_core.services import tasks as task_svc
 from emma_core.services._common import hk_today
@@ -166,6 +168,26 @@ def delete_my_certificate(certificate_id: str, ctx: AuthCtx = Depends(get_ctx)):
     return Response(status_code=204)
 
 
+@router.get("/me/push-config")
+def push_config(ctx: AuthCtx = Depends(get_ctx)):
+    """VAPID/Firebase public config + this staff member's subscription status.
+
+    The Staff PWA reads this when its build-time NEXT_PUBLIC_FIREBASE_* block
+    is empty, so provisioning push is a deployment setting, not a rebuild.
+    Only public values are returned (see push.public_config); subscription
+    status is counted, tokens are never returned.
+    """
+    return {**push_svc.public_config(),
+            "subscription": push_svc.subscription_status(
+                ctx.client, ctx.facility_id, staff_id=_staff_id(ctx))}
+
+
+@router.get("/me/push-subscriptions/status")
+def push_subscription_status(ctx: AuthCtx = Depends(get_ctx)):
+    return push_svc.subscription_status(
+        ctx.client, ctx.facility_id, staff_id=_staff_id(ctx))
+
+
 @router.post("/me/push-subscriptions", status_code=201)
 def register_push_device(body: PushSubscriptionRequest,
                          ctx: AuthCtx = Depends(get_ctx)):
@@ -198,6 +220,18 @@ def clock(body: ClockRequest, ctx: AuthCtx = Depends(get_ctx)):
 @router.get("/me/leave-requests")
 def my_leave(ctx: AuthCtx = Depends(get_ctx)):
     return svc.my_leave(ctx.client, ctx.facility_id, _staff_id(ctx))
+
+
+@router.get("/me/leave-balance")
+def my_leave_balance(on: Date | None = Query(default=None, alias="date"),
+                     ctx: AuthCtx = Depends(get_ctx)):
+    """Fiscal-year AL/DO used / pending / remaining for the caller only.
+
+    Entitlement is facility/deployment configured; when it is not configured
+    the payload says so instead of inventing a remaining figure.
+    """
+    return balance_svc.leave_balance(
+        ctx.client, ctx.facility_id, _staff_id(ctx), on=on)
 
 
 @router.get("/me/colleagues")

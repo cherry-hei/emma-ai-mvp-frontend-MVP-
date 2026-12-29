@@ -47,7 +47,7 @@ export function TopNav({ onMenuToggle }: { onMenuToggle?: () => void } = {}) {
 
   return (
     <header
-      className="emma-topnav flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-b bg-white px-3 py-2 sm:gap-3 md:px-4"
+      className="emma-topnav flex min-h-14 w-full min-w-0 max-w-full shrink-0 flex-wrap items-center gap-1.5 overflow-x-clip border-b bg-white px-2 py-2 sm:gap-3 sm:px-3 md:px-4"
       style={{ background: '#ffffff', borderColor: '#f3f4f6' }}
     >
       {/* Mobile hamburger */}
@@ -62,16 +62,16 @@ export function TopNav({ onMenuToggle }: { onMenuToggle?: () => void } = {}) {
         </svg>
       </button>
 
-      <div className="text-sm font-black tracking-tight md:hidden" style={{ color: PINK }}>Emma AI</div>
+      <div className="min-w-0 truncate text-sm font-black tracking-tight md:hidden" style={{ color: PINK }}>Emma AI</div>
       {/* The sidebar is the only primary navigation; header carries utilities. */}
-      <div className="min-w-2 flex-1" />
+      <div className="min-w-0 flex-1" />
 
       {canOpenRoute(user?.role, ROUTE_FEATURE[ROUTES.insights]) && (
         <button
           type="button"
           onClick={() => router.push(ROUTES.insights)}
           aria-label={isZH ? '開啟 Emma AI' : 'Open Emma AI'}
-          className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-sm font-semibold transition hover:-translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink-300 sm:px-3"
+          className="flex min-h-11 min-w-0 shrink items-center gap-1.5 rounded-lg border px-2 text-sm font-semibold sm:px-2.5 transition hover:-translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink-300 sm:px-3"
           style={{
             borderColor: pathname?.startsWith(ROUTES.insights) ? '#E8187A' : '#f6c6db',
             color: pathname?.startsWith(ROUTES.insights) ? '#ffffff' : '#E8187A',
@@ -95,14 +95,14 @@ export function TopNav({ onMenuToggle }: { onMenuToggle?: () => void } = {}) {
         />
       </div>
 
-      <div className="flex min-h-11 items-center rounded-lg border bg-white p-0.5" style={{ borderColor: '#f0a0c0' }}>
+      <div className="flex min-h-11 min-w-0 shrink items-center rounded-lg border bg-white p-0.5" style={{ borderColor: '#f0a0c0' }}>
         <label className="sr-only" htmlFor="emma-text-scale">{textScaleLabel}</label>
         <select
           id="emma-text-scale"
           value={textScale}
           onChange={event => changeTextScale(event.target.value)}
-          className="min-h-10 cursor-pointer rounded-md border-0 bg-white px-2 py-1 text-sm font-semibold outline-none focus:ring-1"
-          style={{ color: PINK, width: 'calc(8.5rem * var(--emma-text-scale, 1))', maxWidth: 'calc(100vw - 2rem)' }}
+          className="min-h-10 min-w-0 cursor-pointer truncate rounded-md border-0 bg-white px-1 py-1 text-sm font-semibold outline-none focus:ring-1 sm:px-2"
+          style={{ color: PINK, width: 'min(calc(8.5rem * var(--emma-text-scale, 1)), 34vw)', maxWidth: '100%' }}
           aria-label={textScaleLabel}
         >
           {DISPLAY_TEXT_SCALES.map(scale => (
@@ -111,12 +111,12 @@ export function TopNav({ onMenuToggle }: { onMenuToggle?: () => void } = {}) {
         </select>
       </div>
 
-      <div className="flex min-h-11 items-center rounded-lg border p-0.5" style={{ borderColor: '#f0a0c0' }} aria-label={isZH ? '語言選擇' : 'Language selector'}>
+      <div className="flex min-h-11 min-w-0 shrink items-center rounded-lg border p-0.5" style={{ borderColor: '#f0a0c0' }} aria-label={isZH ? '語言選擇' : 'Language selector'}>
         <button
           type="button"
           onClick={() => setLang('zh')}
           aria-pressed={isZH}
-          className="min-h-10 rounded-md px-2 py-1 text-sm font-semibold transition-colors sm:px-2.5"
+          className="min-h-10 min-w-0 rounded-md px-1.5 py-1 text-sm font-semibold transition-colors sm:px-2.5"
           style={{ background: isZH ? PINK : 'transparent', color: isZH ? '#fff' : PINK }}
         >
           中文
@@ -125,7 +125,7 @@ export function TopNav({ onMenuToggle }: { onMenuToggle?: () => void } = {}) {
           type="button"
           onClick={() => setLang('en')}
           aria-pressed={!isZH}
-          className="min-h-10 rounded-md px-2 py-1 text-sm font-semibold transition-colors sm:px-2.5"
+          className="min-h-10 min-w-0 rounded-md px-1.5 py-1 text-sm font-semibold transition-colors sm:px-2.5"
           style={{ background: !isZH ? PINK : 'transparent', color: !isZH ? '#fff' : PINK }}
         >
           EN
@@ -133,16 +133,16 @@ export function TopNav({ onMenuToggle }: { onMenuToggle?: () => void } = {}) {
       </div>
 
       {/* Alert utility intentionally does not fabricate a badge count. */}
-      {canOpenRoute(user?.role, ROUTE_FEATURE[ROUTES.alert]) && <button type="button" onClick={() => router.push(ROUTES.alert)} className="flex min-h-11 min-w-11 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-50" aria-label={isZH ? '開啟警報' : 'Open alerts'}>
+      {canOpenRoute(user?.role, ROUTE_FEATURE[ROUTES.alert]) && <button type="button" onClick={() => router.push(ROUTES.alert)} className="flex min-h-11 min-w-10 shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-50 sm:min-w-11" aria-label={isZH ? '開啟警報' : 'Open alerts'}>
         <span aria-hidden>🔔</span>
       </button>}
 
       {/* Account */}
-      <div className="relative">
+      <div className="relative min-w-0 shrink-0">
         <button
           type="button"
           onClick={() => setMenuOpen(o => !o)}
-          className="flex min-h-11 items-center gap-2 rounded-full py-1 pl-1 pr-2 transition-colors hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink-300"
+          className="flex min-h-11 max-w-full items-center gap-1 rounded-full py-1 pl-1 pr-1 transition-colors sm:gap-2 sm:pr-2 hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink-300"
           aria-expanded={menuOpen}
           aria-haspopup="menu"
           aria-label={isZH ? '帳戶選單' : 'Account menu'}
@@ -172,7 +172,7 @@ export function TopNav({ onMenuToggle }: { onMenuToggle?: () => void } = {}) {
               aria-hidden
               onClick={() => setMenuOpen(false)}
             />
-            <div className="absolute right-0 top-full z-50 mt-1 w-[min(24rem,calc(100vw-1.5rem))] max-h-[70dvh] overflow-y-auto rounded-xl border border-gray-200 bg-white p-1 shadow-lg" role="menu">
+            <div className="absolute right-0 top-full z-50 mt-1 w-[min(24rem,calc(100vw-1rem))] max-h-[70dvh] overflow-y-auto overflow-x-clip rounded-xl border border-gray-200 bg-white p-1 shadow-lg" role="menu">
               <div className="px-3 py-2">
                 <div className="text-[10px] text-gray-400">{isZH ? '已登入帳戶' : 'Signed-in account'}</div>
                 <div className="break-words text-xs font-semibold text-gray-800">{user?.email ?? '-'}</div>

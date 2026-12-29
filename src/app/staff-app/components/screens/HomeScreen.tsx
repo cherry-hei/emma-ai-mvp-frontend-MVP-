@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { api } from '@/lib/api'
 import type { MySummary } from '@/lib/apiTypes'
 import { useLang } from '@/components/layout/LanguageContext'
+import ReplacementOffersCard from '../ReplacementOffersCard'
 
 export default function HomeScreen({ summary, onChange }: {
   summary: MySummary
@@ -26,6 +27,7 @@ export default function HomeScreen({ summary, onChange }: {
 
   return (
     <div className="space-y-5">
+      <ReplacementOffersCard onChange={onChange} />
       <section className="rounded-3xl bg-gradient-to-br from-[#e87a8e] to-[#d9657b] p-5 text-white shadow-sm">
         <p className="text-sm text-white/80">{t('sa_today')}</p>
         <div className="mt-2 flex items-end justify-between">

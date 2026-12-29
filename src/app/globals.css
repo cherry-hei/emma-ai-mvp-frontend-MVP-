@@ -216,7 +216,10 @@ html[data-emma-text-scale]:not([data-emma-text-scale="100"]) .emma-topnav {
   max-width: 100%;
   max-height: 42dvh;
   align-content: start;
-  overflow: auto;
+  /* Vertical scroll only: a horizontal scrollbar here is the mobile menu
+     overflow bug (issue #19) - controls wrap/clamp instead. */
+  overflow-x: clip;
+  overflow-y: auto;
 }
 @media (min-width: 768px) {
   html[data-emma-text-scale]:not([data-emma-text-scale="100"]) .emma-manager-shell > div:first-child > aside {

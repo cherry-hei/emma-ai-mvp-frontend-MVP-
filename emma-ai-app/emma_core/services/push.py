@@ -112,6 +112,69 @@ def is_configured() -> bool:
     return _service_account_info() is not None
 
 
+def public_config() -> dict:
+    """Client-safe push configuration/status for GET /me/push-config (#19).
+
+    Only public values leave here: the Firebase web config and the VAPID
+    *public* key are compiled into the frontend bundle in the env-var setup,
+    so serving them to a signed-in staff member discloses nothing new. The
+    service-account credential is reported as a boolean, never a value.
+    `configured` means a browser can mint a token; `server_configured` means
+    the backend can send. Both must be true for push to actually arrive, and
+    reporting them separately is what makes a half-provisioned deploy
+    diagnosable instead of silently dead.
+    """
+    from ..config import settings
+
+    firebase = {
+        "api_key": getattr(settings, "firebase_api_key", "") or None,
+        "project_id": _project_id_setting(),
+        "messaging_sender_id": (
+            getattr(settings, "firebase_messaging_sender_id", "") or None),
+        "app_id": getattr(settings, "firebase_app_id", "") or None,
+    }
+    vapid_key = getattr(settings, "firebase_vapid_key", "") or None
+    missing = [name for name, value in (
+        ("firebase_api_key", firebase["api_key"]),
+        ("firebase_project_id", firebase["project_id"]),
+        ("firebase_messaging_sender_id", firebase["messaging_sender_id"]),
+        ("firebase_app_id", firebase["app_id"]),
+        ("firebase_vapid_key", vapid_key),
+    ) if not value]
+    try:
+        server_configured = is_configured()
+    except Exception:  # noqa: BLE001 - a bad key path is a status, not a 500
+        server_configured = False
+    return {
+        "configured": not missing,
+        "server_configured": server_configured,
+        "vapid_configured": bool(vapid_key),
+        "vapid_key": vapid_key,
+        "firebase": firebase,
+        "missing": missing,
+    }
+
+
+def subscription_status(client, facility_id: str, *, staff_id: str) -> dict:
+    """This staff member's registered devices, counted - tokens never leave.
+
+    Lets the Staff PWA (and a support check) answer "is this phone actually
+    subscribed?" without exposing FCM tokens, which are bearer-equivalent
+    for sending to that device.
+    """
+    rows = (client.table("push_subscriptions").select("*")
+            .eq("facility_id", facility_id).eq("staff_id", staff_id)
+            .execute().data)
+    active = [r for r in rows if not r.get("revoked_at")]
+    return {
+        "subscribed": bool(active),
+        "active_subscriptions": len(active),
+        "platforms": sorted({r.get("platform") or "web" for r in active}),
+        "last_seen_at": max((r.get("last_seen_at") or "" for r in active),
+                            default=None) or None,
+    }
+
+
 def _project_id_setting() -> str | None:
     from ..config import settings
 

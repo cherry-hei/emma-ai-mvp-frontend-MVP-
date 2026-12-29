@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, apiFetch } from '@/lib/api'
 import { hkDatePlusDays } from '@/lib/hkDate'
-import type { LeaveRequest, MyProfile } from '@/lib/apiTypes'
+import type { LeaveRequest, MyLeaveBalance, MyProfile } from '@/lib/apiTypes'
 import { useLang } from '@/components/layout/LanguageContext'
 import { useAuth, roleLabel } from '@/components/layout/AuthContext'
 import { ChangePasswordForm } from '@/components/account/ChangePasswordForm'
@@ -211,6 +211,74 @@ function NewRequestForm({ onSubmitted }: { onSubmitted: () => void }) {
   )
 }
 
+// Fiscal-year AL/DO balance (issue #19). Entitlement is configured by the
+// home/deployment; when it is not, the backend returns null and this card
+// says so instead of showing an invented remaining figure.
+function BalanceCard() {
+  const { t } = useLang()
+  const [balance, setBalance] = useState<MyLeaveBalance | null>(null)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    api.myLeaveBalance()
+      .then((value) => { if (active) setBalance(value) })
+      .catch(() => { if (active) setFailed(true) })
+    return () => { active = false }
+  }, [])
+
+  if (failed) {
+    return (
+      <div className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm">
+        <h4 className="text-sm font-semibold text-gray-900">{t('sa_balance_title')}</h4>
+        <p className="mt-2 text-xs text-gray-400">{t('sa_balance_failed')}</p>
+      </div>
+    )
+  }
+  if (!balance) return null
+
+  const lines = [balance.balances.AL, balance.balances.DO]
+  const unconfigured = lines.some((line) => line.entitlement === null)
+  return (
+    <div className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm">
+      <h4 className="text-sm font-semibold text-gray-900">{t('sa_balance_title')}</h4>
+      <p className="mt-1 text-xs text-gray-400">
+        {t('sa_balance_fy')}: {balance.fiscal_year_start} – {balance.fiscal_year_end}
+      </p>
+      <div className="mt-3 grid grid-cols-2 gap-3">
+        {lines.map((line) => (
+          <div key={line.leave_type} className="rounded-xl bg-gray-50 px-3 py-3">
+            <p className="text-sm font-semibold text-gray-900">
+              {line.leave_type === 'AL' ? t('sa_req_al') : t('sa_req_do')}
+            </p>
+            <dl className="mt-2 space-y-1 text-xs text-gray-600">
+              <div className="flex justify-between">
+                <dt>{t('sa_balance_entitlement')}</dt>
+                <dd className="font-medium">{line.entitlement ?? '—'}</dd>
+              </div>
+              <div className="flex justify-between">
+                <dt>{t('sa_balance_used')}</dt>
+                <dd className="font-medium">{line.used}</dd>
+              </div>
+              <div className="flex justify-between">
+                <dt>{t('sa_balance_pending')}</dt>
+                <dd className="font-medium">{line.pending}</dd>
+              </div>
+              <div className="flex justify-between border-t border-gray-200 pt-1">
+                <dt>{t('sa_balance_remaining')}</dt>
+                <dd className="font-semibold text-[#e87a8e]">{line.remaining ?? '—'}</dd>
+              </div>
+            </dl>
+          </div>
+        ))}
+      </div>
+      {unconfigured && (
+        <p className="mt-2 text-xs text-amber-600">{t('sa_balance_unconfigured')}</p>
+      )}
+    </div>
+  )
+}
+
 export default function ProfileScreen() {
   const { t } = useLang()
   const [profile, setProfile] = useState<MyProfile | null>(null)
@@ -325,6 +393,8 @@ export default function ProfileScreen() {
           </div>
         </div>
       </div>
+
+      <BalanceCard />
 
       <div className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm">
         <h4 className="text-sm font-semibold text-gray-900">{t('sa_my_requests')}</h4>

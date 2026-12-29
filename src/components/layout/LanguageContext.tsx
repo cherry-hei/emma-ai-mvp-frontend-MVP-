@@ -195,6 +195,24 @@ const ZH: Record<string, string> = {
   sa_push_working:      '處理中…',
   sa_push_enable:       '開啟',
   sa_push_later:        '稍後',
+
+  // replacement offers + leave balance (issue #19)
+  sa_offer_title:       '接更邀請',
+  sa_offer_body:        '院長邀請你接以下更次。接受後仍需院長批准，先會更新更表。',
+  sa_offer_accept:      '接受',
+  sa_offer_decline:     '拒絕',
+  sa_offer_accepted:    '已接受，待院長批准',
+  sa_offer_declined:    '已拒絕',
+  sa_offer_failed:      '回覆失敗，請再試。',
+  sa_offer_note:        '備註（可選）',
+  sa_balance_title:     '年假 / 休息日結餘',
+  sa_balance_fy:        '財政年度',
+  sa_balance_entitlement:'配額',
+  sa_balance_used:      '已用',
+  sa_balance_pending:   '待審批',
+  sa_balance_remaining: '餘額',
+  sa_balance_unconfigured:'院舍未設定配額，只顯示已用同待審批日數。',
+  sa_balance_failed:    '暫時無法載入結餘。',
 }
 
 const EN: Record<string, string> = {
@@ -376,6 +394,24 @@ const EN: Record<string, string> = {
   sa_push_working:      'Working…',
   sa_push_enable:       'Turn on',
   sa_push_later:        'Not now',
+
+  // replacement offers + leave balance (issue #19)
+  sa_offer_title:       'Cover requests',
+  sa_offer_body:        'Your manager is asking you to cover the shift below. Accepting still needs manager approval before the roster changes.',
+  sa_offer_accept:      'Accept',
+  sa_offer_decline:     'Decline',
+  sa_offer_accepted:    'Accepted — awaiting manager approval',
+  sa_offer_declined:    'Declined',
+  sa_offer_failed:      'Could not send your reply. Please try again.',
+  sa_offer_note:        'Note (optional)',
+  sa_balance_title:     'Annual leave / day-off balance',
+  sa_balance_fy:        'Fiscal year',
+  sa_balance_entitlement:'Entitlement',
+  sa_balance_used:      'Used',
+  sa_balance_pending:   'Pending',
+  sa_balance_remaining: 'Remaining',
+  sa_balance_unconfigured:'Entitlement is not configured by your home yet; showing used and pending days only.',
+  sa_balance_failed:    'Could not load your balance just now.',
 }
 
 interface LangCtx {

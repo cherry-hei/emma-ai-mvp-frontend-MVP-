@@ -540,6 +540,60 @@ export interface ReplacementOffer {
   approved_by?: string | null
   approved_at?: string | null
   created_at?: string | null
+  // Enriched by the backend list endpoint so the staff inbox can name the
+  // shift being offered, not just its ids (issue #19).
+  incident_date?: string | null
+  incident_type?: string | null
+  shift_date?: string | null
+  shift_type?: string | null
+  shift_start_time?: string | null
+  shift_end_time?: string | null
+  shift_window?: string | null
+}
+
+/** One fiscal-year leave balance line (GET /me/leave-balance, issue #19).
+ *  `entitlement`/`remaining` are null when the home has not configured an
+ *  entitlement - the UI must say so rather than show an invented figure. */
+export interface LeaveBalanceLine {
+  leave_type: 'AL' | 'DO'
+  entitlement: number | null
+  entitlement_source: 'facility_config' | 'leave_rules' | 'deployment_settings' | 'unconfigured'
+  used: number
+  pending: number
+  remaining: number | null
+  remaining_after_pending: number | null
+}
+
+export interface MyLeaveBalance {
+  staff_id: string
+  fiscal_year_start: string
+  fiscal_year_end: string
+  balances: { AL: LeaveBalanceLine; DO: LeaveBalanceLine }
+  AL: LeaveBalanceLine
+  DO: LeaveBalanceLine
+}
+
+/** GET /me/push-config (issue #19): public Firebase/VAPID config + status.
+ *  `configured` = browser can mint a token; `server_configured` = backend
+ *  can send. Subscription status is counted; tokens are never returned. */
+export interface PushConfigStatus {
+  configured: boolean
+  server_configured: boolean
+  vapid_configured: boolean
+  vapid_key: string | null
+  firebase: {
+    api_key: string | null
+    project_id: string | null
+    messaging_sender_id: string | null
+    app_id: string | null
+  }
+  missing: string[]
+  subscription: {
+    subscribed: boolean
+    active_subscriptions: number
+    platforms: string[]
+    last_seen_at: string | null
+  }
 }
 
 export interface EmergencyAiSuggestion {

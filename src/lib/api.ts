@@ -13,7 +13,7 @@ import type {
   DashboardSummary, EventTrigger, FacilityEvent, FacilityEventType, FutureDebtRow,
   EmergencyAiSuggestion, GeneratedReport, ImportJob, Incident,
   IncidentStats, JobView, KpiOverview, LeaveCategory, LeaveGroup, LeaveRequest, LeaveStats,
-  MyAttendance, MyProfile, MyRoster, MySummary, MyTask, OptimizeResponse, PeriodOut,
+  MyAttendance, MyLeaveBalance, MyProfile, MyRoster, MySummary, MyTask, PushConfigStatus, OptimizeResponse, PeriodOut,
   FloorRule, Profile, RatioResult, RegulatoryDoc, ReplacementCandidate, ReplacementOffer, ReportRow,
   RuleDefinition, RuleDefinitionCreate,
   ReportSchedule, ReportType, ResidentCountOut, RoiSettings, RoiSummary, RosterGrid,
@@ -727,6 +727,20 @@ export const api = {
   registerPushDevice: (body: { token: string; platform?: string; user_agent?: string }) =>
     apiFetch<{ id: string; token: string }>('/me/push-subscriptions', {
       method: 'POST', body: JSON.stringify({ platform: 'web', ...body }),
+    }),
+  /** VAPID/Firebase public config + my subscription status (issue #19). */
+  pushConfigStatus: () => apiFetch<PushConfigStatus>('/me/push-config'),
+  /** Fiscal-year AL/DO used / pending / remaining (issue #19). */
+  myLeaveBalance: () => apiFetch<MyLeaveBalance>('/me/leave-balance'),
+  /** Cover offers addressed to me (issue #19 staff inbox). */
+  myReplacementOffers: (status?: string) =>
+    apiFetch<ReplacementOffer[]>(
+      `/me/replacement-offers${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+  /** Accept or decline a cover offer. Accepting is not being rostered - a
+   *  manager still commits it (backend replacement_offers.respond). */
+  respondReplacementOffer: (offerId: string, accept: boolean, note?: string) =>
+    apiFetch<ReplacementOffer>(`/me/replacement-offers/${encodeURIComponent(offerId)}`, {
+      method: 'PATCH', body: JSON.stringify({ accept, note: note || null }),
     }),
 
   // ── Phase 3 · staff AI analysis ─────────────────────────────────────────────

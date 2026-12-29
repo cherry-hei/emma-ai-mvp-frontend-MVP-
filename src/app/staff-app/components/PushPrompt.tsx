@@ -12,7 +12,7 @@
 // Renders nothing at all when there is nothing to ask for: no Firebase project
 // configured, an unsupported browser, or permission already decided.
 import { useEffect, useState } from 'react'
-import { enablePush, pushConfig, refreshPushSubscription } from '@/lib/push'
+import { enablePush, refreshPushSubscription, resolvePushConfig } from '@/lib/push'
 import { useLang } from '@/components/layout/LanguageContext'
 
 const DISMISS_KEY = 'emma_push_dismissed'
@@ -24,8 +24,14 @@ export default function PushPrompt() {
   const [outcome, setOutcome] = useState<'denied' | 'failed' | null>(null)
 
   useEffect(() => {
-    if (!pushConfig()) return                       // not provisioned yet
     let cancelled = false
+    // Env config or backend /me/push-config (issue #19); renders nothing
+    // until a complete VAPID config is known to exist.
+    void resolvePushConfig().then((cfg) => {
+      if (!cfg || cancelled) return
+      start()
+    })
+    function start() {
 
     function apply(permission: NotificationPermission) {
       if (cancelled) return
@@ -54,6 +60,7 @@ export default function PushPrompt() {
       // Safari before 16 has no notifications entry in the permissions registry.
       .catch(() => apply(Notification.permission))
 
+    }
     return () => { cancelled = true }
   }, [])
 
