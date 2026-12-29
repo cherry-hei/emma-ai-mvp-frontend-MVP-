@@ -47,6 +47,38 @@ export function pushConfig(): PushConfig | null {
   return Object.values(cfg).every(Boolean) ? cfg : null
 }
 
+let backendConfigCache: PushConfig | null | undefined
+
+/**
+ * Build-time env config first; otherwise the backend's public config
+ * (GET /me/push-config, issue #19) so provisioning Firebase/VAPID is a
+ * deployment setting rather than a frontend rebuild. Soft-fails to null:
+ * an unreachable status endpoint must not break the staff app, and push
+ * stays off until a complete config (VAPID included) is known.
+ */
+export async function resolvePushConfig(): Promise<PushConfig | null> {
+  const env = pushConfig()
+  if (env) return env
+  if (backendConfigCache !== undefined) return backendConfigCache
+  try {
+    const status = await api.pushConfigStatus()
+    const f = status.firebase
+    backendConfigCache = status.configured && status.vapid_key
+      && f.api_key && f.project_id && f.messaging_sender_id && f.app_id
+      ? {
+          apiKey: f.api_key,
+          projectId: f.project_id,
+          messagingSenderId: f.messaging_sender_id,
+          appId: f.app_id,
+          vapidKey: status.vapid_key,
+        }
+      : null
+  } catch {
+    backendConfigCache = null
+  }
+  return backendConfigCache
+}
+
 export function pushSupported(): boolean {
   return typeof window !== 'undefined'
     && 'serviceWorker' in navigator
@@ -65,7 +97,7 @@ export function pushSupported(): boolean {
  */
 export async function enablePush(): Promise<PushOutcome> {
   if (!pushSupported()) return 'unsupported'
-  const cfg = pushConfig()
+  const cfg = await resolvePushConfig()
   if (!cfg) return 'not_configured'
 
   try {

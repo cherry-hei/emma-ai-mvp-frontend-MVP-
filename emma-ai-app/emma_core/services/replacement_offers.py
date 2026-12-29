@@ -95,7 +95,10 @@ def respond(client, facility_id: str, offer_id: str, *, staff_id: str,
     row = _offer(client, facility_id, offer_id)
     if row["offered_staff_id"] != staff_id:
         raise ValueError("this offer was made to someone else")
-    if row["status"] not in OPEN_STATUSES:
+    # Pending only: an accepted offer is awaiting the manager's commit, and
+    # letting the answer flip underneath that decision would make the
+    # manager approve a yes that is no longer a yes.
+    if row["status"] != "pending":
         raise ValueError(f"this offer is {row['status']} and can no longer be answered")
 
     updated = (client.table("replacement_offers").update({
@@ -178,4 +181,54 @@ def list_offers(client, facility_id: str, *, incident_id: str | None = None,
         q = q.eq("offered_staff_id", staff_id)
     if status:
         q = q.eq("status", status)
-    return q.order("created_at", desc=True).limit(limit).execute().data
+    rows = q.order("created_at", desc=True).limit(limit).execute().data
+    return _enriched(client, facility_id, rows)
+
+
+def _enriched(client, facility_id: str, rows: list[dict]) -> list[dict]:
+    """Attach the shift being offered, so the staff inbox can say *what*.
+
+    The raw offer row carries only ids; a staff member asked "can you cover?"
+    with no date or shift cannot answer it. Joined in Python (filtered by id
+    set) rather than a PostgREST embed so the fake-client tests and RLS
+    scoping behave identically. Missing incident/shift rows degrade to nulls
+    instead of failing the whole inbox.
+    """
+    if not rows:
+        return rows
+    incident_ids = sorted({r["incident_id"] for r in rows if r.get("incident_id")})
+    shift_ids = sorted({r["shift_id"] for r in rows if r.get("shift_id")})
+    try:
+        incidents = {r["id"]: r for r in (
+            client.table("sl_incidents").select("*")
+            .eq("facility_id", facility_id).in_("id", incident_ids)
+            .execute().data)} if incident_ids else {}
+    except Exception:  # noqa: BLE001
+        incidents = {}
+    # Incidents may name the shift when the offer row does not.
+    shift_ids = sorted(set(shift_ids) | {
+        r["shift_id"] for r in incidents.values() if r.get("shift_id")})
+    try:
+        shifts = {r["id"]: r for r in (
+            client.table("shifts").select("*")
+            .eq("facility_id", facility_id).in_("id", shift_ids)
+            .execute().data)} if shift_ids else {}
+    except Exception:  # noqa: BLE001
+        shifts = {}
+    out = []
+    for row in rows:
+        incident = incidents.get(row.get("incident_id")) or {}
+        shift = shifts.get(row.get("shift_id") or incident.get("shift_id")) or {}
+        start = str(shift.get("start_time") or "")[:5] or None
+        end = str(shift.get("end_time") or "")[:5] or None
+        out.append({
+            **row,
+            "incident_date": incident.get("date"),
+            "incident_type": incident.get("incident_type"),
+            "shift_date": shift.get("date") or incident.get("date"),
+            "shift_type": shift.get("shift_type"),
+            "shift_start_time": start,
+            "shift_end_time": end,
+            "shift_window": f"{start}-{end}" if start and end else None,
+        })
+    return out

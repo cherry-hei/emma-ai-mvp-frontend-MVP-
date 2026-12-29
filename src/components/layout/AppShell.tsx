@@ -125,7 +125,7 @@ function ResponsiveShell({ children }: { children: ReactNode }) {
   }, [pathname])
 
   return (
-    <div className="emma-manager-shell flex h-[100dvh] overflow-hidden bg-gray-50">
+    <div className="emma-manager-shell flex h-[100dvh] w-full max-w-[100dvw] overflow-x-clip overflow-y-hidden bg-gray-50">
       {/* Desktop sidebar - hidden on mobile */}
       <div className="hidden md:block">
         <Sidebar />
@@ -139,13 +139,13 @@ function ResponsiveShell({ children }: { children: ReactNode }) {
             aria-label="Close menu"
             onClick={() => setSidebarOpen(false)}
           />
-          <div className="fixed inset-y-0 left-0 z-50 md:hidden animate-in slide-in-from-left duration-200">
+          <div className="fixed inset-y-0 left-0 z-50 max-w-[86vw] overflow-x-clip overflow-y-auto md:hidden animate-in slide-in-from-left duration-200">
             <Sidebar onNavigate={() => setSidebarOpen(false)} />
           </div>
         </>
       )}
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="flex min-w-0 max-w-full flex-1 flex-col overflow-x-clip overflow-y-hidden">
         <TopNav onMenuToggle={() => setSidebarOpen(o => !o)} />
         <main ref={mainRef} className="emma-scroll-main min-h-0 min-w-0 flex-1 overflow-x-auto overflow-y-auto">{children}</main>
       </div>

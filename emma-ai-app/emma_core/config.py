@@ -60,6 +60,23 @@ class Settings(BaseSettings):
     # (`gcloud auth print-access-token`). Expires in an hour and is not refreshed
     # - do not use it for a deploy.
     fcm_access_token: str = ""
+    # Public Firebase web config + VAPID *public* key (issue #19). These are
+    # the same values the frontend bundle carries as NEXT_PUBLIC_FIREBASE_*;
+    # serving them from GET /me/push-config lets one deployment setting wire
+    # the Staff PWA without a frontend rebuild. None of these is a secret -
+    # the sending credential above is.
+    firebase_api_key: str = ""
+    firebase_messaging_sender_id: str = ""
+    firebase_app_id: str = ""
+    firebase_vapid_key: str = ""
+    # Fiscal-year leave entitlements (issue #19). 0 = unconfigured: the
+    # balance endpoint then reports used/pending with entitlement null
+    # rather than inventing a remaining figure. Facility config
+    # (`leave_entitlements`) overrides these per home.
+    leave_al_entitlement_days: float = 0
+    leave_do_entitlement_days: float = 0
+    fiscal_start_month: int = 4
+    fiscal_start_day: int = 1
 
     # Vertex AI. Empty until the Google Cloud project exists, and the gateway
     # falls back to the offline provider rather than pretending it called out.
