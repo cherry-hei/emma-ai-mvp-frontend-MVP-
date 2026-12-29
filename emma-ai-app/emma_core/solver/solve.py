@@ -1,6 +1,7 @@
 """Run the CP-SAT solver for one plan, or all three A/B/C plans."""
 from __future__ import annotations
 
+import time
 from dataclasses import asdict
 
 from ..constants import PlanMode, SolveStatus
@@ -74,16 +75,53 @@ def _elastic_fallback(inputs, plan_mode, label, weights, limits, diagnostics,
     )
 
 
+def _fill_open_posts(sm, limits, seed, slack):
+    """Move only the people who can take an open post, until nothing is short."""
+    from ortools.sat.python import cp_model
+
+    movable = {staff.id for key, gap in sm.gap.items() if seed.Value(gap)
+               for staff in sm.eligible_by_slot[key]}
+    if not movable:
+        return seed
+    model = sm.model.Clone()
+    _hint_all(model, seed)
+    for (sid, _), var in sm.x.items():
+        if sid not in movable:
+            model.Add(var == seed.Value(var))
+    model.Minimize(sum(slack))
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = limits.max_seconds / 2
+    # Assume nothing is short first, which is quick even on one core.
+    solver.parameters.optimize_with_core = True
+    solver.parameters.num_search_workers = 1
+    solver.parameters.cp_model_presolve = False
+    solver.parameters.linearization_level = 0
+    solver.parameters.symmetry_level = 0
+    solver.parameters.random_seed = limits.seed
+    if solver.Solve(model) not in (cp_model.FEASIBLE, cp_model.OPTIMAL):
+        return seed
+    return solver
+
+
+def _hint_all(model, solution):
+    model.ClearHints()
+    for i in range(len(model.Proto().variables)):
+        var = model.GetIntVarFromProtoIndex(i)
+        model.AddHint(var, solution.Value(var))
+
+
 def _seed_naac(sm, limits, previous):
     """Solve the manual assignments first, including all derived variables.
 
-    A partial hint alone can be lost to presolve on a six-week roster. Only
-    tighten coverage when CP-SAT proves the source covers every requirement.
+    A partial hint alone can be lost to presolve on a six-week roster. The
+    result may never fall shorter than the source it started from.
     """
     from ortools.sat.python import cp_model
 
     slots = sm.slot_by_id
-    if not slots or any(len(s.source_staff) != s.required_count for s in slots.values()):
+    if not any(s.source_staff for s in slots.values()):
+        return None
+    if any(len(s.source_staff) > s.required_count for s in slots.values()):
         return None
     if any((sid, s.id) not in sm.x for s in slots.values() for sid in s.source_staff):
         return None
@@ -97,14 +135,9 @@ def _seed_naac(sm, limits, previous):
         sm.model.ClearHints()
         return None
     slack = [*sm.gap.values(), *sm.staffing_short.values(), *sm.ratio_short.values()]
-    if any(seed.Value(v) for v in slack):
-        sm.model.ClearHints()
-        return None
-    sm.model.ClearHints()
-    for i in range(len(sm.model.Proto().variables)):
-        var = sm.model.GetIntVarFromProtoIndex(i)
-        sm.model.AddHint(var, seed.Value(var))
-    sm.model.Add(sum(slack) == 0)
+    seed = _fill_open_posts(sm, limits, seed, slack)
+    _hint_all(sm.model, seed)
+    sm.model.Add(sum(slack) <= sum(seed.Value(v) for v in slack))
     # Distinguish visible duties, not permutations of identical slot IDs.
     for plan in previous:
         if not plan.assignments or plan.hard_violation_count:
@@ -135,11 +168,12 @@ def solve_plan(inputs: SolverInputs, plan_mode: PlanMode,
         )
 
     apply_objective(sm, weights)
+    started = time.monotonic()
     seed = _seed_naac(sm, limits, previous) if inputs.naac else None
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = limits.max_seconds
     if seed is not None:
-        solver.parameters.max_time_in_seconds = max(0.01, limits.max_seconds - seed.WallTime())
+        solver.parameters.max_time_in_seconds = max(0.01, limits.max_seconds - (time.monotonic() - started))
         solver.parameters.cp_model_presolve = False
         solver.parameters.linearization_level = 0
         solver.parameters.symmetry_level = 0

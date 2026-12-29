@@ -57,7 +57,7 @@ def test_naac_seed_covers_duties_without_overriding_approved_cells_or_audit():
 
     staff, demand = [], []
     for rank, codes in {
-        "WA": ["A7"] * 3 + ["P2"] * 4,
+        "WA": ["A7"] * 3 + ["P2"] * 4 + ["N10"] * 2,
         "WW": ["A7#", "A7", "A7"],
         "SW": ["A230#", "A1", "A1"],
         "RN": ["A7"],
@@ -66,7 +66,8 @@ def test_naac_seed_covers_duties_without_overriding_approved_cells_or_audit():
         for i, code in enumerate(codes):
             sid = f"{rank}{i}"
             staff.append(person(sid, rank))
-            shift = slot(sid, 0, code, P if code == "P2" else (480, 960, False), rank, agency=False)
+            clock = {"P2": P, "N10": N}.get(code, (480, 960, False))
+            shift = slot(sid, 0, code, clock, rank, agency=False)
             demand.append(replace(shift, source_staff=(sid,), requires_medication=False))
     day = demand[0].date
     data = inputs(staff, demand, days=1, naac=True, cell_locks=(("WA0", day, "P2"),))
@@ -189,6 +190,39 @@ def test_empty_demand_scores_100():
         assert res.constraint_score == 100
         assert res.hard_violation_count == 0
         assert res.assignments == ()
+
+
+def test_naac_night_needs_two_people():
+    staff = [person(str(i), "WA", rest=0) for i in range(4)]
+    evening = slot("pm", 0, "P2", (840, 1320, False), "WA", cnt=2, agency=False)
+
+    def short(count):
+        night = slot("n", 0, "N10", (1320, 420, True), "WA", cnt=count, agency=False)
+        data = inputs(staff, [evening, night], days=1, naac=True)
+        result = solve_plan(data, PlanMode.A, LIM)
+        return any("18:00 to 07:00" in v.message for v in result.violations)
+
+    assert short(1)
+    assert not short(2)
+
+
+def test_thin_nights_get_open_posts_that_the_solver_fills():
+    from dataclasses import replace
+    from emma_core.services.optimize import _night_posts
+
+    definition = {"start_time": "22:00", "end_time": "07:00", "cross_midnight": True}
+    staff = [person(str(i), "WA", rest=0) for i in range(6)]
+    clock = (1320, 420, True)
+    nights = [replace(slot(f"n{di}{i}", di, "N10", clock, "WA", agency=False),
+                      segments=(clock,), source_staff=(str(i),))
+              for di, count in enumerate((1, 2)) for i in range(count)]
+    day_only = replace(slot("am", 2, "A7", A, "WA", agency=False), segments=(A,), source_staff=("5",))
+    demand = [*nights, day_only]
+    posts = _night_posts(definition, demand)
+    assert [p.day_index for p in posts] == [0, 2, 2]
+    assert not _night_posts(definition, demand + posts)
+    result = solve_plan(inputs(staff, demand + posts, days=3, naac=True), PlanMode.A, LIM)
+    assert {p.id for p in posts} <= {a.slot_id for a in result.assignments if a.staff_id}
 
 
 def test_naac_cannot_pin_a_forbidden_pair_or_work_during_carried_recovery():

@@ -496,6 +496,39 @@ def _duty_task_rows(facility_id, version_id, slots, slot_to_shift, inserted):
     return rows
 
 
+def _missing_night_posts(client, facility_id, demand):
+    code, _ = naac_rules.NIGHT_POST
+    definitions = (
+        client.table("shift_definitions").select("*")
+        .eq("org_id", org_id_for(client, facility_id))
+        .eq("shift_type", code).eq("is_working", True)
+        .limit(1).execute().data
+    )
+    return _night_posts(definitions[0], demand) if definitions else []
+
+
+def _night_posts(definition, demand):
+    """Open posts for the nights the source draft leaves thin."""
+    code, rank = naac_rules.NIGHT_POST
+    segments = duty_segments(definition)
+    start, end, cross = envelope(definition)
+    by_date = {}
+    for sl in demand:
+        by_date.setdefault(sl.date, []).append(sl)
+    posts = []
+    for day, slots in by_date.items():
+        duties = [((sl.id, n), sl.segments) for sl in slots for n in range(sl.required_count)]
+        present = min(len(ids) for _, _, ids in naac_rules.duty_windows(duties, (start, end + 1440)))
+        unit = next((sl.unit_id for sl in slots if sl.cross_midnight), None)
+        posts.extend(DemandSlot(
+            id=f"night:{day}:{n}", date=day, day_index=slots[0].day_index, shift_type=code,
+            start_min=start, end_min=end, cross_midnight=cross,
+            duration_min=paid_minutes(definition), segments=segments,
+            unit_id=unit, required_rank=rank, agency_allowed=False,
+        ) for n in range(present, naac_rules.NIGHT_MINIMUM))
+    return posts
+
+
 def _source_version(client, facility_id, period_id, source_version_id):
     if source_version_id:
         # facility_id filter matters: with the RLS-bypassing service-role client, a
@@ -848,6 +881,9 @@ def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=N
             agency_allowed=_agency_allowed(cal, s["shift_type"], agency_policy),
             agency_cost_scaled=round(float(cal["agency_cost_multiplier"]) * 10) if cal else 10,
         ))
+
+    if facility_code == "NAAC":
+        demand.extend(_missing_night_posts(client, facility_id, demand))
 
     event_by_id = {event["id"]: event for event in events}
     for requirement in event_requirements:

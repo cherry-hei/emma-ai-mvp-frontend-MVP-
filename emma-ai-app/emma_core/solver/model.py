@@ -337,11 +337,9 @@ def _naac_constraints(model, inputs, dates, x, works):
         model.AddMaxEquality(deficit, [0, minimum - headcount({"P2"}, {"WA"}) - extra])
         short[date, "WA P2"] = deficit
 
-        windows = naac_rules.nursing_windows(
-            (sl.id, sl.segments or ((sl.start_min, sl.end_min, sl.cross_midnight),))
-            for sl in slots
-        )
-        for lo, hi, slot_ids in windows:
+        duties = [(sl.id, sl.segments or ((sl.start_min, sl.end_min, sl.cross_midnight),))
+                  for sl in slots]
+        for lo, hi, slot_ids in naac_rules.duty_windows(duties, naac_rules.NURSING_WINDOW):
             cover = sum((1 if s.rank == "HW" else 2) * x[s.id, sid]
                         for s in inputs.staff if s.rank in naac_rules.NURSING
                         for sid in sorted(slot_ids) if (s.id, sid) in x)
@@ -349,6 +347,18 @@ def _naac_constraints(model, inputs, dates, x, works):
             model.Add(cover >= 2).OnlyEnforceIf(missing.Not())
             model.Add(cover < 2).OnlyEnforceIf(missing)
             short[date, f"nursing {lo // 60:02}:{lo % 60:02} to {hi // 60:02}:{hi % 60:02}"] = missing
+
+        # A window holding every duty of a thinner one is already covered by it.
+        nights = {frozenset(ids) for _, _, ids in naac_rules.duty_windows(duties, naac_rules.NIGHT_WINDOW)}
+        thinnest = [ids for ids in nights if not any(other < ids for other in nights)]
+        minimum = naac_rules.NIGHT_MINIMUM
+        deficit = model.NewIntVar(0, minimum, "night_short")
+        model.AddMaxEquality(deficit, [0] + [
+            minimum - sum(x[s.id, sid] for s in inputs.staff
+                          for sid in sorted(ids) if (s.id, sid) in x)
+            for ids in sorted(thinnest, key=sorted)
+        ])
+        short[date, "two staff from 18:00 to 07:00"] = deficit
     return short, preferences
 
 

@@ -609,6 +609,27 @@ def test_staffing_counts_unique_people_checks_handover_and_blocks_evening_shortf
     assert not evaluate_naac_staffing(replace(snap, facility={"code": "B"}))
 
 
+def test_a_night_needs_two_people_through_to_the_morning():
+    def gaps(*nights):
+        shifts, assignments = _roster((0, "A230"), *((0, code) for code, _, _ in nights))
+        for shift, (start, end) in zip(shifts, [("14:30", "22:30"), *(clock[1:] for clock in nights)]):
+            shift.update(start_time=start, end_time=end, cross_midnight=end < start)
+        staff = [{"id": str(i), "rank": "WA"} for i in range(len(assignments))]
+        for assignment, person in zip(assignments, staff):
+            assignment["staff_id"] = person["id"]
+        day = date.fromisoformat(_day(0))
+        snap = replace(_naac_snapshot(shifts, assignments), staff=tuple(staff),
+                       period_start=day, period_end=day)
+        finding = evaluate_naac_staffing(snap)[0]
+        assert finding["severity"] == "hard"
+        return finding["details"]["night_gaps_minutes"]
+
+    early, late = ("N10", "22:00", "07:00"), ("N1015", "22:15", "07:15")
+    # Before ten the evening has one person here, so that part always shows.
+    assert gaps(early, late) == [[1080, 1320]]
+    assert gaps(early) == [[1080, 1320], [1350, 1860]]
+
+
 def test_missing_recovery_in_published_neighbour_and_anonymous_cover_block_publish():
     for code in ("A7#", "A230#", "A7N10", "G7N10"):
         shifts, assignments = _roster((0, code))

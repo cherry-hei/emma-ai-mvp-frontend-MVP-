@@ -1067,10 +1067,14 @@ def evaluate_naac_staffing(snapshot: RosterSnapshot) -> list[dict]:
         )
         if gaps:
             missing.append("10:00 to 16:00 requires one nurse or two HW throughout")
+        night = naac_rules.night_gaps((person, duty_segments(shift)) for person, _, shift in duties)
+        if night:
+            missing.append("18:00 to 07:00 requires two staff throughout")
         if missing:
             findings.append(_violation(
                 "naac_staffing", ". ".join(missing), on_date=day,
-                details={"source": naac_rules.VERSION, "gaps_minutes": gaps, "shortfalls": missing},
+                details={"source": naac_rules.VERSION, "gaps_minutes": gaps,
+                         "night_gaps_minutes": night, "shortfalls": missing},
             ))
 
         targets = list(dict.fromkeys(reminders[day]))

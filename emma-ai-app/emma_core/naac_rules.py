@@ -2,11 +2,16 @@
 
 from datetime import timedelta
 
-VERSION = "2026-12-task-sheet-v1"
+VERSION = "2026-12-task-sheet-v2"
 AN = frozenset({"AN", "A7N10", "G7N10", "A7N1015", "G7N1015", "G7XN1015"})
 RECOVERY = ("NO", "O")
 MAX_RUN = 8
 WA_P2_MINIMUM = 4
+NURSING_WINDOW = (600, 960)
+# The end runs past midnight.
+NIGHT_WINDOW = (1080, 1860)
+NIGHT_MINIMUM = 2
+NIGHT_POST = ("N10", "WA")
 ROOM_TASKS = frozenset(f"執{i}" for i in range(1, 16))
 NURSING = frozenset({"RN", "EN", "HW"})
 # Literal rank lists from column R. Keep hour-based leave
@@ -67,13 +72,14 @@ def conditional_duties(day):
         yield "WM", 2, f"WM {code}", {code}, {"WM"}
 
 
-def nursing_windows(duties):
-    """Partition 10:00 to 16:00 at each handover, preserving split breaks."""
+def duty_windows(duties, window):
+    """Partition a window at each handover, preserving split breaks."""
     segments = []
-    edges = {600, 960}
+    first, last = window
+    edges = {first, last}
     for key, windows in duties:
         for start, end, overnight in windows:
-            lo, hi = max(600, start), min(960, 1440 if overnight else end)
+            lo, hi = max(first, start), min(last, end + 1440 if overnight else end)
             if lo < hi:
                 edges.update((lo, hi))
                 segments.append((lo, hi, key))
@@ -84,8 +90,14 @@ def nursing_windows(duties):
 
 def nursing_gaps(duties):
     """Minutes without one nurse or two health workers between 10:00 and 16:00."""
-    return [[lo, hi] for lo, hi, present in nursing_windows(duties)
+    return [[lo, hi] for lo, hi, present in duty_windows(duties, NURSING_WINDOW)
             if len(present) < 2 and not any(rank in {"RN", "EN"} for _, rank in present)]
+
+
+def night_gaps(duties):
+    """Overnight minutes with too few people on duty."""
+    return [[lo, hi] for lo, hi, present in duty_windows(duties, NIGHT_WINDOW)
+            if len(present) < NIGHT_MINIMUM]
 
 
 def forbidden_pairs(rank: str) -> set[tuple[str, str]]:
