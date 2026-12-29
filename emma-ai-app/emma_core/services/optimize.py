@@ -36,7 +36,7 @@ from ..solver import (
 from ..solver.inputs import AgencyLimitsInput, DutyTask, PreferenceInput
 from ..shifttime import duty_segments, envelope, hong_kong_clock, paid_minutes
 from ..solver.timeutils import to_minutes
-from . import compliance, option_store, roster_locks, validation
+from . import compliance, option_store, roster_locks, tension, validation
 from ._common import assignments_for_shifts, check_revision, fetch_in, version_rows
 from .organisations import org_id_for
 
@@ -306,6 +306,134 @@ def _prior_night_history(client, facility_id: str, period_start: Date,
             an_counts[key] += 1
         staff_ids.add(assignment["staff_id"])
     return an_counts, night_counts, staff_ids
+
+
+# ── annual duty fairness history ─────────────────────────────────────────────
+# The solver keeps, per duty type + rank, max-min annual count <= max_duty_spread
+# (soft penalty unless duty_spread_hard). It can only do that if load_inputs
+# feeds it the fiscal-year-to-date counts; SolverInputs.history_duty_counts
+# defaulted to () and nothing populated it, so the fairness term never fired
+# on real data.
+_FISCAL_CONFIG_KEYS = {"fiscal_year", "annual_duty_fairness", "duty_fairness"}
+
+
+def _fiscal_config(client, facility_id: str) -> tuple[int, int, int]:
+    """(fiscal_start_month, fiscal_start_day, max_duty_spread) for a facility.
+
+    Hong Kong default: fiscal year 1 Apr-31 Mar, spread <= 5. A facility may
+    override via an active ``facility_json_configs`` row whose config_json
+    carries fiscal_start_month / fiscal_start_day / max_duty_spread (flat, or
+    nested under fiscal_year / annual_duty_fairness). Rows keyed for this
+    purpose win over incidental matches in other configs. An invalid value
+    raises rather than silently falling back: a wrong window quietly
+    miscounts fairness for a whole year.
+    """
+    rows = (
+        client.table("facility_json_configs").select("*")
+        .eq("facility_id", facility_id).eq("active", True).execute().data
+    ) or []
+    month, day, max_spread = 4, 1, tension.MAX_DUTY_SPREAD
+    for row in sorted(rows, key=lambda r: r.get("config_key") in _FISCAL_CONFIG_KEYS):
+        cfg = row.get("config_json")
+        if not isinstance(cfg, dict):
+            continue
+        for src in (cfg, cfg.get("fiscal_year"), cfg.get("annual_duty_fairness")):
+            if not isinstance(src, dict):
+                continue
+            if "fiscal_start_month" in src:
+                month = int(src["fiscal_start_month"])
+            if "fiscal_start_day" in src:
+                day = int(src["fiscal_start_day"])
+            if "max_duty_spread" in src:
+                max_spread = int(src["max_duty_spread"])
+    if not 1 <= month <= 12 or not 1 <= day <= 31 or max_spread < 0:
+        raise ValueError(
+            f"invalid fiscal config for facility {facility_id}: "
+            f"start {month}/{day}, max_duty_spread {max_spread}"
+        )
+    # Reject impossible dates (e.g. 31 Feb) instead of letting bounds drift.
+    Date(2024, month, day)
+    return month, day, max_spread
+
+
+def _history_duty_counts(client, facility_id: str, period_id: str,
+                         period_start: Date, staff_ids,
+                         demand_duties) -> tuple[tuple[tuple[str, str, int], ...], int]:
+    """Fiscal-year-to-date duty counts per (staff_id, duty), plus max spread.
+
+    Window: [fiscal-year start, day before this period starts] within the
+    fiscal year containing period_start. The solver adds this period's own
+    assignments on top, so counting the current period (or anything after it)
+    here would double-count. Only published roster versions count - drafts
+    and A/B/C candidates are proposals, not duties worked - and when a period
+    has several published versions only the latest (operative) one counts.
+    Non-working cells (DO/AL/...) and cancelled assignments are not duties.
+
+    Zero counts are seeded for every demand duty so the <=5 spread also
+    applies to a duty nobody has done yet this fiscal year (annual count is
+    then just this period's), instead of the duty escaping fairness entirely.
+    Rank grouping is the solver's job: it groups these counts by StaffInput
+    rank per duty type.
+    """
+    month, day, max_spread = _fiscal_config(client, facility_id)
+    fy_start, fy_end = tension.fiscal_year_bounds(
+        period_start, start_month=month, start_day=day)
+    window_end = min(fy_end, period_start - timedelta(days=1))
+    staff_ids = list(staff_ids)
+    counts: Counter = Counter()
+    if fy_start <= window_end:
+        # SQL: select * from roster_periods where facility_id = :facility_id
+        #      and period_start <= :window_end and period_end >= :fy_start
+        periods = [
+            row for row in (
+                client.table("roster_periods").select("*")
+                .eq("facility_id", facility_id)
+                .lte("period_start", str(window_end))
+                .gte("period_end", str(fy_start))
+                .execute().data or []
+            )
+            if row["id"] != period_id
+        ]
+        if periods:
+            versions = (
+                client.table("roster_versions").select("*")
+                .eq("facility_id", facility_id).eq("status", "published")
+                .in_("period_id", [row["id"] for row in periods])
+                .order("created_at", desc=True).execute().data or []
+            )
+            operative: dict[str, dict] = {}
+            for version in versions:      # newest first; first per period wins
+                operative.setdefault(version["period_id"], version)
+            wanted = set(staff_ids)
+            for version in operative.values():
+                shifts = version_rows(
+                    client, facility_id, version["id"], version=version,
+                    select="id,date,shift_type,is_working",
+                    start=fy_start, end=window_end, working_only=True,
+                )
+                by_id = {row["id"]: row for row in shifts}
+                if not by_id:
+                    continue
+                assignments = assignments_for_shifts(
+                    client, list(by_id), facility_id=facility_id,
+                    select="id,shift_id,staff_id,status",
+                )
+                for assignment in assignments:
+                    staff_id = assignment.get("staff_id")
+                    shift = by_id.get(assignment.get("shift_id"))
+                    if (staff_id in wanted and shift
+                            and assignment.get("status") != "cancelled"):
+                        duty = str(shift.get("shift_type") or "").upper()
+                        if duty:
+                            counts[(staff_id, duty)] += 1
+                check_revision(client, facility_id, version)
+    for staff_id in staff_ids:
+        for duty in demand_duties:
+            counts.setdefault((staff_id, duty), 0)
+    history = tuple(sorted(
+        (staff_id, duty, count) for (staff_id, duty), count in counts.items()
+    ))
+    return history, max_spread
 
 
 def _naac_duty_tasks(client, facility_id, assignments):
@@ -772,6 +900,18 @@ def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=N
                                    pin=bool(lk.get("pin", True)))
                   for lk in (locked_assignments or []))
 
+    # Fiscal-year-to-date duty counts for the solver's annual duty fairness
+    # (per duty type + rank, spread <= max_duty_spread). Event overlays are
+    # not roster duties, so they stay out of the fairness duties.
+    include_ids = frozenset(include_staff_ids or [])
+    exclude_ids = frozenset(exclude_staff_ids or [])
+    history_counts, max_duty_spread = _history_duty_counts(
+        client, facility_id, period_id, period_start,
+        [s.id for s in staff
+         if (not include_ids or s.id in include_ids) and s.id not in exclude_ids],
+        {slot.shift_type.upper() for slot in demand if not slot.is_event_overlay},
+    )
+
     # Assignment chunks can change even if the number of shifts stays the same.
     check_revision(client, facility_id, src)
     return SolverInputs(
@@ -790,6 +930,8 @@ def load_inputs(client, facility_id: str, period_id: str, *, source_version_id=N
         naac=facility_code == "NAAC", adjacent_cells=adjacent, has_next_published=has_next,
         holidays=frozenset(day for day, row in cal_by_date.items()
                            if row.get("day_type") in {"public_holiday", "statutory_holiday"}),
+        history_duty_counts=history_counts,
+        max_duty_spread=max_duty_spread,
     )
 
 

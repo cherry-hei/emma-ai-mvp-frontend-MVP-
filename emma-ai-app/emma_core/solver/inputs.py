@@ -200,7 +200,9 @@ class SolverInputs:
     source_revision: str | None = None
     cell_locks: tuple[tuple[str, Date, str | None], ...] = ()
     input_revision: tuple = ()
-    # Annual duty fairness: (staff_id, duty, count_last_12m); spread <= max_duty_spread
+    # Annual duty fairness: (staff_id, duty, fiscal-year-to-date count before
+    # this period); per duty + rank spread <= max_duty_spread. Loaded by
+    # services.optimize._history_duty_counts.
     history_duty_counts: tuple[tuple[str,str,int], ...] = ()
     max_duty_spread: int = 5
     duty_spread_hard: bool = False
