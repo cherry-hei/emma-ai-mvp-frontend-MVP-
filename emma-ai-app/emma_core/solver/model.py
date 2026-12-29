@@ -916,7 +916,13 @@ def _build_penalties(model, inputs, dates, total_demand_minutes, x, agency, ot, 
     if hist:
         from collections import defaultdict as _dd
         by=_dd(list)
-        for s in inputs.staff: by[s.rank].append(s)
+        for s in inputs.staff:
+            # Staff filtered out of this solve cannot take duties, so their
+            # (zero) period count must not drag the rank minimum down.
+            if ((inputs.include_staff_ids and s.id not in inputs.include_staff_ids)
+                    or s.id in inputs.exclude_staff_ids):
+                continue
+            by[s.rank].append(s)
         duties={d for _,d in hist}
         for duty in duties:
             for rank,members in by.items():
