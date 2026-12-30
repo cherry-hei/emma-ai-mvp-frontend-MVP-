@@ -19,7 +19,7 @@ export function TopNav({ onMenuToggle }: { onMenuToggle?: () => void } = {}) {
   const [search, setSearch] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
   const [textScale, setTextScale] = useState<DisplayTextScale>(100)
-  const [unread, setUnread] = useState(0)
+  const [activeAlerts, setActiveAlerts] = useState(0)
   const pathname = usePathname()
   const router = useRouter()
   const { lang, setLang, t } = useLang()
@@ -40,28 +40,18 @@ export function TopNav({ onMenuToggle }: { onMenuToggle?: () => void } = {}) {
     return () => window.cancelAnimationFrame(frame)
   }, [])
 
-  // Real unread count from the caller's inbox (profile + staff addressed);
-  // the bell previously showed no badge at all, so push was invisible.
+  // Bell badge definition: active alerts, the exact rows Alert Centre
+  // lists (api.alerts). It must not count the unread notification inbox:
+  // those rows accumulate with no inbox UI to mark them read, so live the
+  // bell showed 30 while Alert Centre showed 0 active alerts. One
+  // destination, one definition, one source.
   useEffect(() => {
-    if (!user) { setUnread(0); return }
+    if (!user) { setActiveAlerts(0); return }
     let live = true
     const load = () => {
-      api.myNotifications(true)
-        .then(async rows => {
-          if (!live) return
-          if (rows.length > 0) { setUnread(rows.length); return }
-          // Bell links to Alert Centre: if the inbox is empty (or the
-          // backend deploy lags and profile-addressed rows are not yet
-          // readable), fall back to the active-alert count the Alert
-          // Centre itself shows, so the bell never sits blank over
-          // open alerts.
-          const alerts = await api.alerts().catch(() => [])
-          if (live) setUnread(alerts.length)
-        })
-        .catch(async () => {
-          const alerts = await api.alerts().catch(() => [])
-          if (live) setUnread(alerts.length)
-        })
+      api.alerts()
+        .then(rows => { if (live) setActiveAlerts(rows.length) })
+        .catch(() => { if (live) setActiveAlerts(0) })
     }
     load()
     const timer = window.setInterval(load, 30_000)
@@ -163,11 +153,11 @@ export function TopNav({ onMenuToggle }: { onMenuToggle?: () => void } = {}) {
         </button>
       </div>
 
-      {canOpenRoute(user?.role, ROUTE_FEATURE[ROUTES.alert]) && <button type="button" onClick={() => router.push(ROUTES.alert)} className="relative flex min-h-11 min-w-10 shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-50 sm:min-w-11" aria-label={isZH ? `開啟警報${unread ? `，${unread} 個未讀通知` : ''}` : `Open alerts${unread ? `, ${unread} unread notifications` : ''}`}>
+      {canOpenRoute(user?.role, ROUTE_FEATURE[ROUTES.alert]) && <button type="button" onClick={() => router.push(ROUTES.alert)} className="relative flex min-h-11 min-w-10 shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-50 sm:min-w-11" aria-label={isZH ? `開啟警報${activeAlerts ? `，${activeAlerts} 個實時警報` : ''}` : `Open alerts${activeAlerts ? `, ${activeAlerts} active alerts` : ''}`}>
         <span aria-hidden>🔔</span>
-        {unread > 0 && (
+        {activeAlerts > 0 && (
           <span aria-hidden className="absolute right-0.5 top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white" style={{ background: PINK }}>
-            {unread > 99 ? '99+' : unread}
+            {activeAlerts > 99 ? '99+' : activeAlerts}
           </span>
         )}
       </button>}

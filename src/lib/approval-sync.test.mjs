@@ -33,3 +33,15 @@ test('settings rules are not duplicated in the sidebar or fake alert badges', ()
   assert.doesNotMatch(sidebar, /key: 'nav_shiftcodes'.*path:/)
   assert.doesNotMatch(sidebar, /badge: '3'/)
 })
+test('badge definitions: bell counts active alerts, approval menu counts pending list', () => {
+  const topNav = readFileSync(new URL('../components/layout/TopNav.tsx', import.meta.url), 'utf8')
+  const sidebar = readFileSync(new URL('../components/layout/Sidebar.tsx', import.meta.url), 'utf8')
+  // Bell opens Alert Centre, so its badge is the active-alert rows, never
+  // the accumulating unread inbox (live: bell 30 vs Alert Centre 0).
+  assert.match(topNav, /api\.alerts\(\)/)
+  assert.doesNotMatch(topNav, /myNotifications/)
+  // Approval menu badge counts the same unfiltered pending list the
+  // Approval Centre tab counts (live: Pending 18, menu had no badge).
+  assert.match(sidebar, /api\.leaveRequests\(\{ group: 'pending' \}\)/)
+  assert.match(sidebar, /path === ROUTES\.approval && pendingApproval/)
+})
