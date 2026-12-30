@@ -282,18 +282,47 @@ def test_a_new_period_is_logged(monkeypatch, audit_rows, ctx):
 
 
 def test_calling_in_sick_is_logged(monkeypatch, audit_rows, ctx):
-    monkeypatch.setattr(incidents_router.svc, "open_incident",
-                        lambda *a, **k: {"id": "inc1"})
-    monkeypatch.setattr(incidents_router, "resolve_staff_id", lambda _p: "b41e")
+    seen = {}
+    service_client = object()
+
+    def open_incident(client, facility_id, **kwargs):
+        seen.update(client=client, facility_id=facility_id, **kwargs)
+        return {"id": "inc1"}
+
+    monkeypatch.setattr(incidents_router.svc, "open_incident", open_incident)
+    monkeypatch.setattr(incidents_router, "get_service_client",
+                        lambda: service_client)
 
     body = incidents_router.IncidentCreate(
         staff_id="b41e", incident_type="sick_leave", date=Date(2026, 9, 1))
     incidents_router.create_incident(body, ctx)
 
+    # Regression: authenticated has no INSERT on leave_requests (Phase 5),
+    # so Alert logging must use the workflow service client, not ctx.client,
+    # or live Log absence fails with permission denied on leave_requests.
+    assert seen["client"] is service_client
+    assert seen["facility_id"] == "fac1"
     assert len(audit_rows) == 1
     assert audit_rows[0]["entity_table"] == "sl_incidents"
     assert audit_rows[0]["action"] == "create"
     assert audit_rows[0]["entity_id"] == "inc1"
+
+
+def test_staff_cannot_log_absence_for_another_staff_member(monkeypatch, ctx):
+    called = []
+    monkeypatch.setattr(incidents_router.svc, "open_incident",
+                        lambda *a, **k: called.append((a, k)))
+    ctx.profile = Profile(id="p2", facility_id="fac1",
+                          email="staff@naac.example", role="staff",
+                          staff_id="b41e")
+
+    body = incidents_router.IncidentCreate(
+        staff_id="someone-else", incident_type="SL", date=Date(2026, 9, 1))
+    with pytest.raises(Exception) as excinfo:
+        incidents_router.create_incident(body, ctx)
+
+    assert getattr(excinfo.value, "status_code", None) == 403
+    assert called == []
 
 
 def test_assigning_cover_logs_the_swap_and_the_hours_owed(
