@@ -45,3 +45,15 @@ test('badge definitions: bell counts active alerts, approval menu counts pending
   assert.match(sidebar, /api\.leaveRequests\(\{ group: 'pending' \}\)/)
   assert.match(sidebar, /path === ROUTES\.approval && pendingApproval/)
 })
+
+test('alert centre count shares bell source and never fakes zero', () => {
+  const alertPage = readFileSync(new URL('../app/alert/page.tsx', import.meta.url), 'utf8')
+  // Live: bell 11 (api.alerts) vs Alert Centre 0. Page coupled alerts to
+  // stats/resolved/dashboard via Promise.all and initialised to [], so a
+  // sibling failure discarded good alerts and displayed a fake zero.
+  assert.match(alertPage, /Promise\.allSettled/)
+  assert.doesNotMatch(alertPage, /Promise\.all\(\[\s*api\.alerts/)
+  assert.match(alertPage, /useState<AlertItem\[\] \| null>\(null\)/)
+  assert.match(alertPage, /alerts === null/)
+  assert.match(alertPage, /setInterval\(load, 30_000\)/)
+})

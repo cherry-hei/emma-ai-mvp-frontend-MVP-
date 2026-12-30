@@ -437,7 +437,10 @@ export default function AlertPage() {
   const { lang } = useLang()
   const isZH = lang === 'zh'
 
-  const [alerts, setAlerts] = useState<AlertItem[]>([])
+  // null = not loaded yet. Unknown is not zero: initialising to [] made
+  // the page claim '0 active alerts' before/without a successful load,
+  // while the bell (same api.alerts source) showed the real count.
+  const [alerts, setAlerts] = useState<AlertItem[] | null>(null)
   const [stats, setStats] = useState<IncidentStats | null>(null)
   const [resolved, setResolved] = useState<Incident[]>([])
   const [complianceRatePct, setComplianceRatePct] = useState<number | null>(null)
@@ -446,16 +449,32 @@ export default function AlertPage() {
   const [error, setError] = useState('')
 
   const load = useCallback(() => {
-    Promise.all([
+    // Each source settles independently. Promise.all coupled them: if
+    // stats/resolved/dashboard failed, the successfully fetched alerts
+    // were discarded and the page stayed at 0 while the bell showed 11
+    // from the same api.alerts() source.
+    void Promise.allSettled([
       api.alerts(), api.incidentStats(), api.incidents({ status: 'resolved', limit: 6 }), api.dashboard(),
-    ])
-      .then(([a, s, r, d]) => {
-        setAlerts(a); setStats(s); setResolved(r); setComplianceRatePct(d.kpis.compliance_rate_pct); setError('')
-      })
-      .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load alerts'))
+    ]).then(([a, s, r, d]) => {
+      if (a.status === 'fulfilled') setAlerts(a.value)
+      if (s.status === 'fulfilled') setStats(s.value)
+      if (r.status === 'fulfilled') setResolved(r.value)
+      if (d.status === 'fulfilled') setComplianceRatePct(d.value.kpis.compliance_rate_pct)
+      const failed = [a, s, r, d].find((x) => x.status === 'rejected')
+      setError(failed && failed.status === 'rejected'
+        ? (failed.reason instanceof Error ? failed.reason.message : 'Failed to load alerts')
+        : '')
+    })
   }, [])
 
-  useEffect(() => { load() }, [load])
+  // Same refresh cadence as the TopNav bell (30s + focus) so the badge
+  // and this list cannot drift apart while the page stays open.
+  useEffect(() => {
+    load()
+    const timer = window.setInterval(load, 30_000)
+    window.addEventListener('focus', load)
+    return () => { window.clearInterval(timer); window.removeEventListener('focus', load) }
+  }, [load])
 
   const L = {
     pageTitle:  isZH ? 'Alert 警報中心' : 'Alert Centre',
@@ -511,7 +530,7 @@ export default function AlertPage() {
         <div>
           <h1 className="text-lg font-bold text-gray-900">{L.pageTitle}</h1>
           <p className="text-xs text-gray-500 mt-0.5">
-            {L.subtitle(alerts.length, stats?.month_start?.slice(0, 7) ?? '')}
+            {alerts === null ? (isZH ? '載入警報中…' : 'Loading alerts…') : L.subtitle(alerts.length, stats?.month_start?.slice(0, 7) ?? '')}
           </p>
         </div>
         <button onClick={() => setCreating(true)}
@@ -565,7 +584,11 @@ export default function AlertPage() {
       {/* Active alerts */}
       <div>
         <div className="text-sm font-semibold text-gray-900 mb-3">{L.activeTitle}</div>
-        {alerts.length === 0 ? (
+        {alerts === null ? (
+          <div className="bg-white border border-gray-200 rounded-xl p-6 text-center text-xs text-gray-500">
+            {isZH ? '載入警報中…' : 'Loading alerts…'}
+          </div>
+        ) : alerts.length === 0 ? (
           <div className="bg-white border border-gray-200 rounded-xl p-6 text-center text-xs text-emerald-600">
             {L.none}
           </div>
