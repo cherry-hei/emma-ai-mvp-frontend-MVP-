@@ -84,6 +84,10 @@ class FakeQuery:
     def or_(self, _expression: str):
         return self
 
+    def in_(self, column: str, values):
+        self.filters.append(("in", column, set(values)))
+        return self
+
     @staticmethod
     def _comparable(value):
         return str(value)[:10] if value is not None else ""
@@ -98,6 +102,8 @@ class FakeQuery:
             if operation == "gte" and self._comparable(actual) < self._comparable(expected):
                 return False
             if operation == "isnull" and actual is not None:
+                return False
+            if operation == "in" and actual not in expected:
                 return False
         return True
 
@@ -764,3 +770,18 @@ def test_withdrawing_an_unknown_request_is_not_found():
     with pytest.raises(ValueError, match="not found"):
         leave.withdraw(_withdraw_client(), "facility-1", "nope",
                        profile_id="p-1", staff_id="staff-1")
+
+
+def test_stats_pending_count_includes_older_open_requests():
+    """Badge must match the pending list, not only this month (live 2026-12-30)."""
+    client = FakeClient({"leave_requests": [
+        {"id": "old", "facility_id": "facility-1", "status": "pending",
+         "created_at": "2026-08-02T00:00:00Z", "decided_at": None},
+        {"id": "new", "facility_id": "facility-1", "status": "reviewed",
+         "created_at": "2026-12-30T00:00:00Z", "decided_at": None},
+        {"id": "done", "facility_id": "facility-1", "status": "approved",
+         "created_at": "2026-12-01T00:00:00Z", "decided_at": "2026-12-02T00:00:00Z"},
+    ]}, now="2026-12-30T00:00:00Z")
+    result = leave.stats(client, "facility-1", on=date(2026, 12, 30))
+    assert result["pending_count"] == 2
+    assert result["total_actions"] == 2  # month-scoped counters unchanged

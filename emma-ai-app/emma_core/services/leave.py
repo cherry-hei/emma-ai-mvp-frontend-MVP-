@@ -661,7 +661,13 @@ def stats(client, facility_id: str, on: Date | None = None) -> dict:
             .execute().data)
     decided = [r for r in rows if r["status"] in DECIDED_STATES]
     approved = [r for r in decided if r["status"] == "approved"]
-    pending = [r for r in rows if r["status"] in PENDING_STATES]
+    # pending_count is the Approval tab badge: it must count every open
+    # request the pending list can show, not only this month's creations.
+    # Month-scoping it made the badge (3) disagree with the sick list (7)
+    # in the live check on 2026-12-30. total/rate stay month-scoped.
+    pending = (client.table("leave_requests").select("id")
+               .eq("facility_id", facility_id)
+               .in_("status", list(PENDING_STATES)).execute().data)
     return {
         "month_start": start, "month_end": end,
         "total_actions": len(rows),

@@ -157,6 +157,28 @@ def list_for(client, facility_id: str, *, staff_id: str | None = None,
     return q.order("created_at", desc=True).limit(limit).execute().data
 
 
+def list_for_user(client, facility_id: str, *, profile_id: str | None = None,
+                  staff_id: str | None = None, unread_only: bool = False,
+                  limit: int = 30) -> list[dict]:
+    """Inbox for one signed-in user across both addressing modes.
+
+    Manager fan-outs are addressed by profile_id, staff events by staff_id;
+    querying only one made the other invisible (manager bell never lit).
+    """
+    rows: dict[str, dict] = {}
+    if profile_id:
+        for row in list_for(client, facility_id, profile_id=profile_id,
+                            unread_only=unread_only, limit=limit):
+            rows[row["id"]] = row
+    if staff_id:
+        for row in list_for(client, facility_id, staff_id=staff_id,
+                            unread_only=unread_only, limit=limit):
+            rows[row["id"]] = row
+    merged = sorted(rows.values(),
+                    key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    return merged[:limit]
+
+
 def register_device(client, facility_id: str, *, token: str, platform: str = "web",
                     user_agent: str | None = None, staff_id: str | None = None,
                     profile_id: str | None = None) -> dict:

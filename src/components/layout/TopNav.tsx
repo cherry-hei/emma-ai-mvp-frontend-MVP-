@@ -1,6 +1,7 @@
 'use client'
 import { useEffect, useState } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
+import { api } from '@/lib/api'
 import { useLang } from '@/components/layout/LanguageContext'
 import { useAuth, roleLabel } from '@/components/layout/AuthContext'
 import { ROUTES, ROUTE_FEATURE, canOpenRoute } from '@/components/layout/navRoutes'
@@ -18,6 +19,7 @@ export function TopNav({ onMenuToggle }: { onMenuToggle?: () => void } = {}) {
   const [search, setSearch] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
   const [textScale, setTextScale] = useState<DisplayTextScale>(100)
+  const [unread, setUnread] = useState(0)
   const pathname = usePathname()
   const router = useRouter()
   const { lang, setLang, t } = useLang()
@@ -37,6 +39,22 @@ export function TopNav({ onMenuToggle }: { onMenuToggle?: () => void } = {}) {
     })
     return () => window.cancelAnimationFrame(frame)
   }, [])
+
+  // Real unread count from the caller's inbox (profile + staff addressed);
+  // the bell previously showed no badge at all, so push was invisible.
+  useEffect(() => {
+    if (!user) { setUnread(0); return }
+    let live = true
+    const load = () => {
+      api.myNotifications(true)
+        .then(rows => { if (live) setUnread(rows.length) })
+        .catch(() => { if (live) setUnread(0) })
+    }
+    load()
+    const timer = window.setInterval(load, 30_000)
+    window.addEventListener('focus', load)
+    return () => { live = false; window.clearInterval(timer); window.removeEventListener('focus', load) }
+  }, [user, pathname])
 
   function changeTextScale(value: string) {
     const next = saveDisplayTextScale(value)
@@ -132,9 +150,13 @@ export function TopNav({ onMenuToggle }: { onMenuToggle?: () => void } = {}) {
         </button>
       </div>
 
-      {/* Alert utility intentionally does not fabricate a badge count. */}
-      {canOpenRoute(user?.role, ROUTE_FEATURE[ROUTES.alert]) && <button type="button" onClick={() => router.push(ROUTES.alert)} className="flex min-h-11 min-w-10 shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-50 sm:min-w-11" aria-label={isZH ? '開啟警報' : 'Open alerts'}>
+      {canOpenRoute(user?.role, ROUTE_FEATURE[ROUTES.alert]) && <button type="button" onClick={() => router.push(ROUTES.alert)} className="relative flex min-h-11 min-w-10 shrink-0 items-center justify-center rounded-xl text-slate-600 hover:bg-slate-50 sm:min-w-11" aria-label={isZH ? `開啟警報${unread ? `，${unread} 個未讀通知` : ''}` : `Open alerts${unread ? `, ${unread} unread notifications` : ''}`}>
         <span aria-hidden>🔔</span>
+        {unread > 0 && (
+          <span aria-hidden className="absolute right-0.5 top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white" style={{ background: PINK }}>
+            {unread > 99 ? '99+' : unread}
+          </span>
+        )}
       </button>}
 
       {/* Account */}
