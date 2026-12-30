@@ -7,10 +7,12 @@ from datetime import date as Date
 from fastapi import APIRouter, Depends, Query
 
 from api.deps import AuthCtx, api_error, get_ctx
+from emma_core.db import get_service_client
 from emma_core.models import (
     IncidentCreate, IncidentResolveRequest, OfferDecisionRequest,
     ReplacementOfferRequest,
 )
+from emma_core.permissions import Feature, recommend_scope
 from emma_core.services import audit, incidents as svc
 from emma_core.services import replacement_offers as offers
 from emma_core.services.me import resolve_staff_id
@@ -47,8 +49,20 @@ def incident_stats(on: Date | None = Query(default=None, alias="date"),
 
 @router.post("/sl-incidents", status_code=201)
 def create_incident(body: IncidentCreate, ctx: AuthCtx = Depends(get_ctx)):
-    staff_id = body.staff_id or resolve_staff_id(ctx.profile)
-    row = svc.open_incident(ctx.client, ctx.facility_id, staff_id=staff_id,
+    own_staff_id = getattr(ctx.profile, "staff_id", None)
+    staff_id = body.staff_id or own_staff_id or resolve_staff_id(ctx.profile)
+    if staff_id != own_staff_id and recommend_scope(
+            ctx.profile.role, Feature.APPROVE_SICK) != "facility":
+        raise api_error(403, "forbidden",
+                        "Your role may not log an absence for another staff member.")
+    # Phase 5 deliberately revoked authenticated INSERT on leave_requests:
+    # only the authorised API workflow may create the pending sick request
+    # that Alert logging syncs into Approval. The caller's RLS client
+    # therefore gets "permission denied for table leave_requests" live.
+    # Authorisation above plus the profile-derived facility bound the
+    # service-role write; open_incident re-validates that the staff member
+    # (and any shift) belongs to that facility before inserting.
+    row = svc.open_incident(get_service_client(), ctx.facility_id, staff_id=staff_id,
                             incident_type=body.incident_type, on_date=body.date,
                             reason=body.reason, shift_id=body.shift_id)
     _audit(ctx, "create", entity_id=row["id"],
