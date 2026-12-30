@@ -256,7 +256,7 @@ async function apiFetchForCredentials<T>(
     headers.set('Content-Type', 'application/json')
   }
 
-  const res = await fetch(`${BASE}${path}`, { ...opts, headers })
+  const res = await fetch(`${BASE}${path}`, { cache: 'no-store', ...opts, headers })
 
   if (res.status === 401) {
     // One silent refresh attempt; if it yields a new token, replay the request once.

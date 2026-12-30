@@ -64,7 +64,10 @@ def request_stats(on: Date | None = Query(default=None, alias="date"),
                   ctx: AuthCtx = Depends(require_read(Feature.APPROVE_LEAVE))):
     """Facility-wide counts, so managers only - there is no self-only version of
     an aggregate over other people's leave."""
-    return svc.stats(ctx.client, ctx.facility_id, on)
+    # Service client after the require_read gate: facility comes from the
+    # caller's profile, and the badge count must match the facility-wide
+    # pending list regardless of caller-row RLS visibility.
+    return svc.stats(get_service_client(), ctx.facility_id, on)
 
 
 @router.post("/leave-requests", status_code=201)
