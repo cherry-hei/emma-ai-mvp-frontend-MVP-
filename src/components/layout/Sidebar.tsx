@@ -1,5 +1,7 @@
 'use client'
+import { useEffect, useState } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
+import { api } from '@/lib/api'
 import { useLang } from '@/components/layout/LanguageContext'
 import { useAuth, roleLabel } from '@/components/layout/AuthContext'
 import { ROUTES, ROUTE_FEATURE, canOpenRoute, isActiveRoute, type RoutePath } from '@/components/layout/navRoutes'
@@ -27,6 +29,26 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void } = {}) {
   const router   = useRouter()
   const { t, lang }    = useLang()
   const { user }       = useAuth()
+  const [pendingApproval, setPendingApproval] = useState<number | null>(null)
+
+  // Approval menu badge definition: pending leave requests, counted from
+  // the same unfiltered pending list the Approval Centre shows as
+  // "Pending (n)". Live the page said 18 and the list agreed, but the
+  // menu carried no badge at all, so the queue was invisible until opened.
+  const canApprove = canOpenRoute(user?.role, ROUTE_FEATURE[ROUTES.approval])
+  useEffect(() => {
+    if (!user || !canApprove) { setPendingApproval(null); return }
+    let live = true
+    const load = () => {
+      api.leaveRequests({ group: 'pending' })
+        .then(rows => { if (live) setPendingApproval(rows.length) })
+        .catch(() => { if (live) setPendingApproval(null) })
+    }
+    load()
+    const timer = window.setInterval(load, 30_000)
+    window.addEventListener('focus', load)
+    return () => { live = false; window.clearInterval(timer); window.removeEventListener('focus', load) }
+  }, [user, canApprove, pathname])
 
   // Menu filtered by the RBAC matrix (spec 1.1). Before this every role was shown
   // all eight items, so a care worker saw the superintendent's sidebar including
@@ -96,13 +118,18 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void } = {}) {
             <button
               type="button"
               key={path}
-              aria-label={label(key)}
+              aria-label={path === ROUTES.approval && pendingApproval ? `${label(key)} (${pendingApproval})` : label(key)}
               aria-current={active ? 'page' : undefined}
               onClick={() => { router.push(path); onNavigate?.() }}
               className={`flex min-h-11 w-full items-center gap-3 rounded-lg border-l-2 px-3 py-2 text-left text-base font-medium leading-5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink-300 focus-visible:ring-offset-2 ${active ? 'border-pink-600 bg-pink-50 text-pink-600' : 'border-transparent text-slate-700 hover:bg-slate-50 hover:text-slate-900'}`}
             >
               <span className="shrink-0 text-base opacity-70" aria-hidden>{icon}</span>
               <span className="emma-reflow-text min-w-0 flex-1 break-words">{label(key)}</span>
+              {path === ROUTES.approval && pendingApproval ? (
+                <span aria-hidden className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white" style={{ background: PINK }}>
+                  {pendingApproval > 99 ? '99+' : pendingApproval}
+                </span>
+              ) : null}
             </button>
           )
         })}
