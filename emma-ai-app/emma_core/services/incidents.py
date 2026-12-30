@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import date as Date, datetime, timedelta, timezone
 
 from ..constants import can_cover_rank
+from ..permissions import Feature
 from . import notifications as notify, validation
 from ._common import (
     LEAVE_CODES, as_date, iso, month_bounds, now_iso, operative_version,
@@ -560,8 +561,12 @@ def open_incident(client, facility_id: str, *, staff_id: str, incident_type: str
     }).execute().data[0]
 
     refresh_candidates(client, facility_id, row["id"])
-    notify.push(
-        client, facility_id, event_type="cover_request",
+    # Addressed fan-out, not an orphan row: a notification with neither
+    # staff_id nor profile_id matches no inbox/stream query and no device,
+    # so the alert was created but nobody was ever notified (live check
+    # 2026-12-30). Sick approvers (owner/nurse mgr/clerk) own the cover queue.
+    notify.push_to_approvers(
+        client, facility_id, Feature.APPROVE_SICK, event_type="cover_request",
         title=f"{incident_type} reported - cover required",
         body=f'{iso(on_date)}' + (f' · {reason}' if reason else ""),
         related_type="sl_incident", related_id=row["id"],

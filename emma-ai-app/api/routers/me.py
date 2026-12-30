@@ -243,8 +243,14 @@ def colleagues(on: Date | None = Query(default=None, alias="date"),
 @router.get("/me/notifications")
 def my_notifications(unread_only: bool = Query(default=False),
                      ctx: AuthCtx = Depends(get_ctx)):
-    return notify.list_for(ctx.client, ctx.facility_id, staff_id=_staff_id(ctx),
-                           unread_only=unread_only)
+    # Managers may have no staff record; their fan-outs are profile-addressed.
+    try:
+        staff_id = _staff_id(ctx)
+    except Exception:  # noqa: BLE001 - profile inbox still applies
+        staff_id = None
+    return notify.list_for_user(ctx.client, ctx.facility_id,
+                                profile_id=ctx.profile_id, staff_id=staff_id,
+                                unread_only=unread_only)
 
 
 @router.patch("/me/notifications/{notification_id}/read")

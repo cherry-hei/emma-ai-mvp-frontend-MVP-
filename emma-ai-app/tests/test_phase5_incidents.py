@@ -478,3 +478,21 @@ def test_relogging_same_absence_returns_existing_open_incident(
     assert len(client.rows["leave_requests"]) == 1
     assert len([r for r in client.rows["sl_incidents"]
                 if r.get("leave_request_id")]) == 1
+
+
+def test_open_incident_notifies_sick_approvers_not_orphan(client, monkeypatch):
+    """Live 2026-12-30: cover_request row had no recipient, push invisible."""
+    monkeypatch.setattr(incidents, "refresh_candidates", lambda *a, **k: None)
+    client.rows["users_profile"] = [
+        {"id": "manager-1", "facility_id": "facility-1", "role": "superintendent"},
+        {"id": "staff-1", "facility_id": "facility-1", "role": "frontline"},
+    ]
+    sent = []
+    monkeypatch.setattr(incidents.notify, "push",
+                        lambda *a, **k: sent.append(k))
+    incidents.open_incident(
+        client, "facility-1", staff_id="absent-1", incident_type="SL",
+        on_date=date(2026, 7, 11), reason="Fever",
+    )
+    assert [k.get("profile_id") for k in sent] == ["manager-1"]
+    assert sent[0]["event_type"] == "cover_request"
