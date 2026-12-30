@@ -369,6 +369,7 @@ export default function ApprovalPage() {
 
   const [rows, setRows] = useState<LeaveRequestExtended[]>([])
   const [stats, setStats] = useState<LeaveStats | null>(null)
+  const [pendingTotal, setPendingTotal] = useState<number | null>(null)
   const [units, setUnits] = useState<Unit[]>([])
   const [loading, setLoading] = useState(false)
   const [busyId, setBusyId] = useState('')
@@ -411,8 +412,18 @@ export default function ApprovalPage() {
     const generation = ++statsLoads.current
     if (!scope) return
     try {
-      const data = await api.leaveStats()
-      if (scope === activeScope.current && generation === statsLoads.current) setStats(data)
+      const [data, pendingRows] = await Promise.all([
+        api.leaveStats(),
+        // Badge must agree with the pending list itself (all categories,
+        // unfiltered). Stats pending_count disagreed live (4 vs 8 sick + 5 AL)
+        // while the backend deploy lagged the frontend, so count the same
+        // rows the list shows and only fall back to stats on failure.
+        api.leaveRequests({ group: 'pending' }).catch(() => null),
+      ])
+      if (scope === activeScope.current && generation === statsLoads.current) {
+        setStats(data)
+        setPendingTotal(pendingRows ? pendingRows.length : null)
+      }
     } catch {
       if (scope === activeScope.current && generation === statsLoads.current) setStats(null)
     }
@@ -590,7 +601,7 @@ export default function ApprovalPage() {
                 borderBottom: group === t ? `2px solid ${PINK}` : '2px solid transparent',
               }}>
               {t === 'pending' ? L.tab_pending : L.tab_approved}
-              {t === 'pending' && stats?.pending_count ? ` (${stats.pending_count})` : ''}
+              {t === 'pending' && (pendingTotal ?? stats?.pending_count) ? ` (${pendingTotal ?? stats?.pending_count})` : ''}
             </button>
           ))}
         </div>

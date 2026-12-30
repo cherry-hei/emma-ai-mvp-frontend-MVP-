@@ -47,8 +47,21 @@ export function TopNav({ onMenuToggle }: { onMenuToggle?: () => void } = {}) {
     let live = true
     const load = () => {
       api.myNotifications(true)
-        .then(rows => { if (live) setUnread(rows.length) })
-        .catch(() => { if (live) setUnread(0) })
+        .then(async rows => {
+          if (!live) return
+          if (rows.length > 0) { setUnread(rows.length); return }
+          // Bell links to Alert Centre: if the inbox is empty (or the
+          // backend deploy lags and profile-addressed rows are not yet
+          // readable), fall back to the active-alert count the Alert
+          // Centre itself shows, so the bell never sits blank over
+          // open alerts.
+          const alerts = await api.alerts().catch(() => [])
+          if (live) setUnread(alerts.length)
+        })
+        .catch(async () => {
+          const alerts = await api.alerts().catch(() => [])
+          if (live) setUnread(alerts.length)
+        })
     }
     load()
     const timer = window.setInterval(load, 30_000)

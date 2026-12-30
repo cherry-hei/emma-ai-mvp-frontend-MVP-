@@ -19,6 +19,7 @@ from emma_core.models import (
     TaskExceptionRequest,
     TaskStatusRequest,
 )
+from emma_core.db import get_service_client
 from emma_core.services import attendance as att
 from emma_core.services import certificates as cert_svc
 from emma_core.services import me as svc
@@ -248,7 +249,10 @@ def my_notifications(unread_only: bool = Query(default=False),
         staff_id = _staff_id(ctx)
     except Exception:  # noqa: BLE001 - profile inbox still applies
         staff_id = None
-    return notify.list_for_user(ctx.client, ctx.facility_id,
+    # Service client: profile/staff ids come from the caller's own profile,
+    # and profile-addressed rows (staff_id null) must not be hidden by
+    # staff-row RLS from the manager they were addressed to.
+    return notify.list_for_user(get_service_client(), ctx.facility_id,
                                 profile_id=ctx.profile_id, staff_id=staff_id,
                                 unread_only=unread_only)
 
